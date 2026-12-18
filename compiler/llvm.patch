@@ -565,8 +565,8 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLo
  class Z80TargetMachine;
  
 diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrInfo.cpp
---- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-12-18 02:26:58
+--- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp
++++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp
 @@ -16,6 +16,7 @@
  #include "Z80.h"
  #include "Z80Subtarget.h"
@@ -627,21 +627,26 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      }
      BuildMI(MBB, MI, DL, get(Subtarget.is24Bit() ? Z80::LD24ri : Z80::LD16ri),
              DstReg).addImm(PopReg ? Is24Bit ? 3 : 2 : 0);
-@@ -1248,6 +1274,10 @@
+@@ -1247,6 +1273,10 @@
+   // see: https://github.com/llvm/llvm-project/issues/174251
    auto isFlagLiveForward = [&]() -> bool {
      if (RS && RS->isRegUsed(Z80::F))
-       return true;
++      return true;
 +    // The address arithmetic goes before MI, so flags MI itself reads (a
 +    // folded "adc a, (ix+d)" in a wide add chain) must survive it too.
 +    if (MI.readsRegister(Z80::F, &TRI))
-+      return true;
+       return true;
  
      MachineBasicBlock::iterator ScanStart = II;
-     ++ScanStart;
-@@ -1323,6 +1353,26 @@
-     return false;
-   };
- 
+@@ -1318,8 +1348,28 @@
+       if (!MO.isReg() || !MO.getReg())
+         continue;
+       if (TRI.regsOverlap(MO.getReg(), Cand))
++        return true;
++    }
++    return false;
++  };
++
 +  // The scavenger's liveness can be stale here (see isFlagLiveForward), so
 +  // a register only counts as free if nothing after MI reads it before
 +  // redefining it. Without this check, large frames (offsets beyond IX's
@@ -650,21 +655,18 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
 +    MachineBasicBlock::iterator I = II;
 +    for (++I; I != MBB.end(); ++I) {
 +      if (I->readsRegister(Reg, &TRI))
-+        return true;
+         return true;
 +      if (I->findRegisterDefOperandIdx(Reg, &TRI, /*isDead=*/false,
 +                                       /*Overlap=*/false) != -1)
 +        return false;
-+    }
+     }
 +    for (MachineBasicBlock *Succ : MBB.successors())
 +      for (const auto &LI : Succ->liveins())
 +        if (TRI.regsOverlap(LI.PhysReg, Reg))
 +          return true;
-+    return false;
-+  };
-+
- 	  auto selectUnusedNoOverlap = [&](const TargetRegisterClass *RC,
- 	                                   Register Exclude0,
- 	                                   Register Exclude1,
+     return false;
+   };
+ 
 @@ -1336,6 +1386,8 @@
  	        continue;
  	      if (regOverlapsMI(Reg))
@@ -674,7 +676,20 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  	      return Reg;
  	    }
  	    return Register();
-@@ -1403,7 +1455,9 @@
+@@ -1368,9 +1420,11 @@
+ 
+   auto pushPhys = [&](Register Reg) {
+     assert(Reg.isPhysical());
++    // The scratch register is saved around the sequence even when it holds
++    // nothing yet; then the push reads an undefined value on purpose.
+     applySPAdjust(
+         *BuildMI(MBB, II, DL, get(Is24Bit ? Z80::PUSH24r : Z80::PUSH16r))
+-             .addReg(Reg));
++             .addReg(Reg, isRegNeededAt(MBB, II, Reg) ? 0 : RegState::Undef));
+   };
+   auto popPhysBeforeMI = [&](Register Reg) {
+     assert(Reg.isPhysical());
+@@ -1403,7 +1457,9 @@
      copyRegister(MBB, II, DL, Op0Reg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -685,7 +700,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), Op0Reg)
          .addReg(Op0Reg).addReg(OffsetReg, RegState::Kill)
          ->addRegisterDead(Z80::F, &TRI);
-@@ -1505,7 +1559,9 @@
+@@ -1505,7 +1561,9 @@
      copyRegister(MBB, II, DL, ScratchReg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -696,7 +711,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      Register TempReg = createIfVirtual(ScratchReg, MRI);
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), TempReg)
          .addReg(ScratchReg).addReg(OffsetReg, RegState::Kill)
-@@ -1871,26 +1927,37 @@
+@@ -1871,26 +1929,37 @@
      Register Src1 = MI.getOperand(1).getReg();
      Register Src2 = MI.getOperand(2).getReg();
  
@@ -740,7 +755,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
    case Z80::LD8r0:
      if (MI.getOperand(0).getReg() == Z80::A) {
        MI.setDesc(get(Z80::XOR8ar));
-@@ -1937,9 +2004,16 @@
+@@ -1937,9 +2006,16 @@
    }
    case Z80::Sub16ao:
    case Z80::Sub24ao:
@@ -760,7 +775,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  
      MI.setDesc(get(Opc == Z80::Cmp24ao || Opc == Z80::Sub24ao ? Z80::SBC24ao
                                                                : Z80::SBC16ao));
-@@ -1972,9 +2046,11 @@
+@@ -1972,9 +2048,11 @@
        // this sequence preserves incoming carry:
        //   sbc hl,hl ; HL = -CF
        //   adc hl,src; HL = src
@@ -775,7 +790,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        BuildMI(MBB, MI, DL, get(AdcOpc))
            .addReg(SrcReg)
            .addReg(HLReg, RegState::Implicit)
-@@ -2001,10 +2077,12 @@
+@@ -2001,10 +2079,12 @@
    case Z80::LD8rp: {
      MachineOperand &DstOp = MI.getOperand(0);
      if (Z80::I8RegClass.contains(DstOp.getReg())) {
@@ -791,7 +806,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        copyPhysReg(MBB, Next, DL, DstOp.getReg(), Z80::A, true);
        DstOp.setReg(Z80::A);
        applySPAdjust(
-@@ -2093,7 +2171,9 @@
+@@ -2093,7 +2173,9 @@
      MachineOperand &SrcOp = MI.getOperand(MI.getNumExplicitOperands() - 1);
      if (Z80::I8RegClass.contains(SrcOp.getReg())) {
        applySPAdjust(
@@ -802,7 +817,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        copyPhysReg(MBB, MI, DL, Z80::A, SrcOp.getReg(), SrcOp.isKill());
        SrcOp.setReg(Z80::A);
        SrcOp.setIsKill();
-@@ -2136,12 +2216,17 @@
+@@ -2136,12 +2218,17 @@
      if (Index) {
        MCRegister OrigSuperReg =
            TRI.getMatchingSuperReg(OrigReg, Z80::sub_short, &Z80::R24RegClass);
@@ -824,7 +839,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        if (UseLEA)
          // Set scratch register
          BuildMI(MBB, MI, DL, get(Z80::LEA24ro), ScratchReg)
-@@ -2149,7 +2234,9 @@
+@@ -2149,7 +2236,9 @@
        else if (Reg == Z80::HL)
          // Save and set scratch register
          BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::EX24sa : Z80::EX16sa),
@@ -968,3 +983,122 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp b/llvm/lib/Targ
 +  }
 +  return Changed;
  }
+diff -ru a/llvm/lib/Target/Z80/Z80FrameLowering.h b/llvm/lib/Target/Z80/Z80FrameLowering.h
+--- a/llvm/lib/Target/Z80/Z80FrameLowering.h
++++ b/llvm/lib/Target/Z80/Z80FrameLowering.h
+@@ -65,6 +65,11 @@
+   bool isFPSaved(const MachineFunction &MF) const;
+   bool hasReservedCallFrame(const MachineFunction &MF) const override;
+   bool needsFrameIndexResolution(const MachineFunction &MF) const override;
++  void orderFrameObjects(const MachineFunction &MF,
++                         SmallVectorImpl<int> &ObjectsToAllocate) const override;
++  bool allocateLocalStackBlockLast(const MachineFunction &MF) const override {
++    return true;
++  }
+   unsigned getSlotSize() const { return SlotSize; }
+   int64_t ensureFramePointerBias(MachineFunction &MF) const;
+ 
+diff -ru a/llvm/lib/Target/Z80/Z80FrameLowering.cpp b/llvm/lib/Target/Z80/Z80FrameLowering.cpp
+--- a/llvm/lib/Target/Z80/Z80FrameLowering.cpp
++++ b/llvm/lib/Target/Z80/Z80FrameLowering.cpp
+@@ -17,7 +17,9 @@
+ #include "Z80InstrInfo.h"
+ #include "Z80MachineFunctionInfo.h"
+ #include "Z80Subtarget.h"
++#include "llvm/CodeGen/MachineDominators.h"
+ #include "llvm/CodeGen/MachineFrameInfo.h"
++#include "llvm/CodeGen/MachineLoopInfo.h"
+ #include "llvm/CodeGen/MachineFunction.h"
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
+@@ -220,6 +222,38 @@
+     const MachineFunction &MF) const {
+   return TargetFrameLowering::needsFrameIndexResolution(MF) ||
+          !hasReservedCallFrame(MF);
++}
++
++// Locals are addressed as (ix+d) with d in -128..127. Anything further away
++// costs a six-instruction sequence that moves IX and back on every access, so
++// a large array allocated first pushes every spill slot out of reach. Allocate
++// the most used bytes first, nearest IX: static uses weighted by loop depth,
++// divided by object size. Objects are allocated in list order, starting next
++// to the frame pointer.
++void Z80FrameLowering::orderFrameObjects(
++    const MachineFunction &MF, SmallVectorImpl<int> &ObjectsToAllocate) const {
++  if (ObjectsToAllocate.size() < 2)
++    return;
++  const MachineFrameInfo &MFI = MF.getFrameInfo();
++  MachineDominatorTree MDT(const_cast<MachineFunction &>(MF));
++  MachineLoopInfo MLI(MDT);
++  std::vector<uint64_t> Weight(MFI.getObjectIndexEnd());
++  for (const MachineBasicBlock &MBB : MF) {
++    uint64_t BlockWeight = uint64_t(1) << (3 * std::min(MLI.getLoopDepth(&MBB), 5u));
++    for (const MachineInstr &MI : MBB)
++      for (const MachineOperand &MO : MI.operands())
++        if (MO.isFI() && MO.getIndex() >= 0 &&
++            unsigned(MO.getIndex()) < Weight.size())
++          Weight[MO.getIndex()] += BlockWeight;
++  }
++  auto Size = [&](int FI) -> uint64_t {
++    int64_t S = MFI.getObjectSize(FI);
++    return S > 0 ? S : 3;
++  };
++  // Weight[A] / Size(A) > Weight[B] / Size(B), without division.
++  llvm::stable_sort(ObjectsToAllocate, [&](int A, int B) {
++    return Weight[A] * Size(B) > Weight[B] * Size(A);
++  });
+ }
+ 
+ Z80FrameLowering::StackAdjustmentMethod
+diff -ru a/llvm/include/llvm/CodeGen/TargetFrameLowering.h b/llvm/include/llvm/CodeGen/TargetFrameLowering.h
+--- a/llvm/include/llvm/CodeGen/TargetFrameLowering.h
++++ b/llvm/include/llvm/CodeGen/TargetFrameLowering.h
+@@ -415,6 +415,13 @@
+                     SmallVectorImpl<int> &objectsToAllocate) const {
+   }
+ 
++  /// Place the block that LocalStackSlotAllocation pre-allocated after the
++  /// other stack objects instead of next to the callee-saved area, so that
++  /// orderFrameObjects can put spill slots nearest the frame pointer.
++  virtual bool allocateLocalStackBlockLast(const MachineFunction &MF) const {
++    return false;
++  }
++
+   /// Check whether or not the given \p MBB can be used as a prologue
+   /// for the target.
+   /// The prologue will be inserted first in this basic block.
+diff -ru a/llvm/lib/CodeGen/PrologEpilogInserter.cpp b/llvm/lib/CodeGen/PrologEpilogInserter.cpp
+--- a/llvm/lib/CodeGen/PrologEpilogInserter.cpp
++++ b/llvm/lib/CodeGen/PrologEpilogInserter.cpp
+@@ -935,7 +935,7 @@
+   // check for whether the frame is large enough to want to use virtual
+   // frame index registers. Functions which don't want/need this optimization
+   // will continue to use the existing code path.
+-  if (MFI.getUseLocalStackAllocationBlock()) {
++  auto AllocateLocalBlock = [&] {
+     Align Alignment = MFI.getLocalFrameMaxAlign();
+ 
+     // Adjust to alignment boundary.
+@@ -955,7 +955,11 @@
+     Offset += MFI.getLocalFrameSize();
+ 
+     MaxAlign = std::max(Alignment, MaxAlign);
+-  }
++  };
++  bool LocalBlockLast = TFI.allocateLocalStackBlockLast(MF) &&
++                        !MFI.hasStackProtectorIndex();
++  if (MFI.getUseLocalStackAllocationBlock() && !LocalBlockLast)
++    AllocateLocalBlock();
+ 
+   // Retrieve the Exception Handler registration node.
+   int EHRegNodeFrameIndex = std::numeric_limits<int>::max();
+@@ -1093,6 +1097,9 @@
+                            StackBytesFree))
+       AdjustStackOffset(MFI, Object, StackGrowsDown, Offset, MaxAlign);
+ 
++  if (MFI.getUseLocalStackAllocationBlock() && LocalBlockLast)
++    AllocateLocalBlock();
++
+   // Make sure the special register scavenging spill slot is closest to the
+   // stack pointer.
+   if (RS && !EarlyScavengingSlots) {

@@ -27,6 +27,7 @@ macro_rules! entry {
 }
 
 extern "C" {
+    #[cfg(not(ferrisce_panic_exit))]
     fn os_ClrLCDFull();
     fn ferrisce_exit(status: u8) -> u8;
     fn exit(code: core::ffi::c_int) -> !;
@@ -71,7 +72,6 @@ fn decimal(mut value: u32, out: &mut [u8; 10]) -> &[u8] {
 #[cold]
 pub fn fatal(location: Option<&core::panic::Location>, pc: usize) -> ! {
     use crate::console::{flush, write};
-    use crate::os;
     let mut hex = [0u8; 6];
     let mut digits = [0u8; 10];
     hex6(pc, &mut hex);
@@ -97,6 +97,18 @@ pub fn fatal(location: Option<&core::panic::Location>, pc: usize) -> ! {
             restore();
         }
     }
+    #[cfg(not(ferrisce_panic_exit))]
+    screen(location, &hex, &mut digits);
+    unsafe {
+        ferrisce_exit(PANIC_STATUS);
+        exit(1)
+    }
+}
+
+/// The panic screen; [package.metadata.ferrisce] panic = "exit" leaves it out.
+#[cfg(not(ferrisce_panic_exit))]
+fn screen(location: Option<&core::panic::Location>, hex: &[u8; 6], digits: &mut [u8; 10]) {
+    use crate::os;
     // The launcher may have drawn outside the home screen's text area.
     unsafe { os_ClrLCDFull() };
     os::clear_home();
@@ -109,24 +121,20 @@ pub fn fatal(location: Option<&core::panic::Location>, pc: usize) -> ! {
             os::print_bytes(&file[file.len().saturating_sub(26)..]);
             os::new_line();
             os::print("line ");
-            os::print_bytes(decimal(at.line(), &mut digits));
+            os::print_bytes(decimal(at.line(), digits));
         }
         None => {
             os::print("trap at ");
-            os::print_bytes(&hex);
+            os::print_bytes(hex);
             os::new_line();
             os::print("cargo ce where ");
-            os::print_bytes(&hex);
+            os::print_bytes(hex);
         }
     }
     os::new_line();
     os::new_line();
     os::print("Press any key");
     os::wait_key();
-    unsafe {
-        ferrisce_exit(PANIC_STATUS);
-        exit(1)
-    }
 }
 
 #[cfg(not(test))]

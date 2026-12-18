@@ -4,7 +4,7 @@ version = "0.9.0"
 edition = "2021"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("ez80"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("ez80"))', 'cfg(ferrisce_panic_exit)'] }
 
 [features]
 heap = []

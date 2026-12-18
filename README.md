@@ -242,8 +242,10 @@ subnormals, `-0.0 != 0.0`), so FerrisCE replaces them with its own
 f32 routines in eZ80 assembly ([compiler/rt/ferrisce_f32.s](compiler/rt/ferrisce_f32.s)),
 checked bit for bit against the host on 26,000 random operations. They run at
 1.1–2.0× the TI-OS routines' cycles per operation (1.4× on a mixed kernel; see
-[BENCHMARKS.md](BENCHMARKS.md)). Set `FERRISCE_FAST_F32=1` when building to
-use the TI-OS routines instead. f64 uses CEdev's Berkeley SoftFloat. Float formatting and parsing
+[BENCHMARKS.md](BENCHMARKS.md)). To use the TI-OS routines instead, which
+makes the physics benchmark 0.83× C rather than 1.22×, add
+`float = "ti-os"` under `[package.metadata.ferrisce]` in Cargo.toml (or
+build with `FERRISCE_FAST_F32=1`). f64 uses CEdev's Berkeley SoftFloat. Float formatting and parsing
 add roughly 50 KiB of code and tables.
 
 ## Math and fixed point
@@ -279,6 +281,15 @@ Run that command in the project to name the function:
 same name automatically. Explicit `panic!` calls also show as traps because
 release builds abort without formatting. Press any key to return to the
 shell with exit status 0xFF.
+
+To save the screen's code (200 to 400 bytes: ROUTE goes from 2,685 to
+2,291 B), add this to Cargo.toml. A panic then restores the screen and keypad and exits at once
+with status 0xFF; `cargo ce test` still names the function.
+
+```toml
+[package.metadata.ferrisce]
+panic = "exit"
+```
 
 ## 128-bit integers
 

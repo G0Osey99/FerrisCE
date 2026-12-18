@@ -19,23 +19,29 @@ import device
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "benchmarks"
-CASES = ("sort", "strings", "fixed", "physics", "graphics")
+# physics-tios is physics built with the TI-OS float routines that CEdev C
+# uses ([package.metadata.ferrisce] float = "ti-os"), for a like-for-like
+# comparison; plain physics uses FerrisCE's IEEE f32.
+CASES = ("sort", "strings", "fixed", "physics", "physics-tios", "graphics")
 # Rust / C cycle ratios measured when each case was added, plus about 5%.
 # They guard against regressions; lower them as the compiler improves.
-BUDGET = {"sort": 1.30, "strings": 1.31, "fixed": 1.31, "physics": 1.53, "graphics": 1.22}
+BUDGET = {"sort": 1.18, "strings": 0.96, "fixed": 1.03, "physics": 1.28, "physics-tios": 0.87,
+          "graphics": 1.06}
 
 
 def build(tmp, case):
-    rust_dir = SUITE / case
+    source = case.removesuffix("-tios")
+    rust_dir = SUITE / source
     name = (rust_dir / "CE.name").read_text().strip()
-    sp.run(["cargo", "ce", "build"], cwd=rust_dir, check=True)
+    sp.run(["cargo", "ce", "build"], cwd=rust_dir, check=True,
+           env=dict(os.environ, FERRISCE_FAST_F32="1" if case.endswith("-tios") else "0"))
     folder = tmp / f"suite-{case}"
     c = folder / "c"
     (c / "src").mkdir(parents=True)
     (folder / "CEdev").symlink_to(app_bench.CEDEV)
     shutil.copyfile(ROOT / "ce.mk", folder / "ce.mk")
     shutil.copyfile(SUITE / "common.h", c / "common.h")
-    shutil.copyfile(rust_dir / f"{case}.c", c / "src/main.c")
+    shutil.copyfile(rust_dir / f"{source}.c", c / "src/main.c")
     path = f"{app_bench.CEDEV}/bin:{app_bench.CEDEV}/binutils/bin:{os.environ['PATH']}"
     sp.run(["make", "-f", "../ce.mk", f"NAME={name}"], cwd=c, check=True, env=dict(os.environ, PATH=path),
            stdout=sp.DEVNULL)

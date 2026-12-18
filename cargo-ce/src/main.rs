@@ -145,6 +145,7 @@ fn toolchain_stamp() -> Res<u64> {
     inputs.sort();
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     h.hash(&mut hash);
+    fast_f32().hash(&mut hash);
     for path in inputs {
         path.hash(&mut hash);
         fs::read(path)?.hash(&mut hash);
@@ -152,18 +153,52 @@ fn toolchain_stamp() -> Res<u64> {
     Ok(hash.finish())
 }
 
+/// `[package.metadata.ferrisce] float = "ti-os"` in Cargo.toml (or
+/// FERRISCE_FAST_F32=1) selects the TI-OS f32 routines CEdev C uses: faster,
+/// but without NaN, infinities, subnormals or correct rounding.
+fn fast_f32() -> bool {
+    env::var("FERRISCE_FAST_F32").as_deref() == Ok("1") || setting("float").as_deref() == Some("ti-os")
+}
+
+/// A string value from `[package.metadata.ferrisce]` in Cargo.toml.
+fn setting(name: &str) -> Option<String> {
+    let toml = fs::read_to_string("Cargo.toml").ok()?;
+    let mut section = String::new();
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+        } else if section == "package.metadata.ferrisce" {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == name {
+                    return Some(value.split('#').next().unwrap_or("").trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Build the current package for eZ80 and return its ce/ output folder.
 fn native_build() -> Res<PathBuf> {
     let name = ce_name()?;
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // panic = "exit" leaves out the panic screen (about 400 bytes): a panic
+    // or trap still restores the screen and keypad and exits with status 0xFF.
+    let panic_exit = match setting("panic").as_deref() {
+        None | Some("screen") => "",
+        Some("exit") => " --cfg=ferrisce_panic_exit",
+        Some(other) => return Err(format!("unknown panic setting {other:?}: use \"screen\" or \"exit\"").into()),
+    };
     let flags = format!(
-        "-Clinker-plugin-lto --cfg=ferrisce_sysroot=\"{}\" --check-cfg=cfg(ferrisce_sysroot,values(any()))",
+        "-Clinker-plugin-lto --cfg=ferrisce_sysroot=\"{}\" --check-cfg=cfg(ferrisce_sysroot,values(any())) \
+         --check-cfg=cfg(ferrisce_panic_exit){panic_exit}",
         toolchain_stamp()?
     );
     let output = Command::new(cargo)
         .args(["build", "--release", "--target", "ez80-none-elf"])
         .arg("--message-format=json-render-diagnostics")
         .env("FERRISCE_NAME", &name)
+        .env("FERRISCE_FAST_F32", if fast_f32() { "1" } else { "0" })
         .env("RUSTC", sdk().join("compiler/rustc-dispatch"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_LINKER", sdk().join("compiler/ferrisce-ld"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_RUSTFLAGS", flags)
