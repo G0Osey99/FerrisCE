@@ -1,48 +1,74 @@
-"""Time the same byte array in native Rust, C and the v0.3 bridge."""
-from bench import ROOT, runner
-import json, os, re, statistics, subprocess as sp, sys, tempfile
+"""Time native Rust, C and the 0.3 bridge on the same 32-byte sum.
+
+native_sum (Rust slice iterator) and c_sum (C pointer loop) run inside
+DEVTEST (tests/device, sdk.rs) on identical stack arrays; buffer_sum is the
+bridge kernel in RUSTCRC. Each program boots three times in an instrumented
+CEmu build on the personal ROM.
+"""
+import json
+import os
+import re
+import statistics
+import subprocess as sp
+import sys
+import tempfile
 from pathlib import Path
 
-def samples(exe, unit, name, symbols):
-    folder = ROOT / "build" / unit
-    link = (folder / f"bin/{name}.map").read_text()
-    pcs = {fn: re.search(rf"0x00(\w{{6}})\s+_{fn}$", link, re.M)[1].upper()
-           for fn in [*symbols, "ce_finish"]}
-    # Only time non-nested functions. ce_finish confirms the status byte.
-    breaks = "".join(f"break {pc}; " for pc in pcs.values())
-    results = {fn: [] for fn in symbols}
+from bench import ROOT, runner
+import device
+
+DEVICE = ROOT / "tests/device"
+
+
+def native_samples(exe):
+    sp.run(["cargo", "ce", "build"], cwd=DEVICE, check=True)
+    program = DEVICE / "target/ez80-none-elf/release/ce/DEVTEST.8xp"
+    link = program.with_suffix(".map").read_text()
+    pcs = {fn: device.symbol(link, fn) for fn in ("native_sum", "c_sum")}
+    results = {fn: [] for fn in pcs}
+    os.environ["FERRISCE_CEMU"] = exe
     for i in range(3):
-        log = sp.check_output([sys.executable,"tios.py",breaks,"test",name,
-                               "demo" if unit == "rust" else "app",unit],
-                              env=dict(os.environ,FERRISCE_CEMU=exe),text=True)
-        (folder/f"compare-{i}.log").write_text(log)
+        r = device.run(program, "DEVTEST", breaks=pcs.values())
+        problems = device.check(r, quiet=True)
+        if problems:
+            sys.exit("DEVTEST failed: " + "; ".join(problems))
+        (ROOT / f"build/native/compare-{i}.log").write_text(r["log"])
+        args = []
         for fn, pc in pcs.items():
-            stacks = re.findall(rf"break 3 at {pc}: .*?stack: (.*)", log)
-            if fn == "ce_finish":
-                if len(stacks)!=1 or stacks[0].split()[3]!="00":
-                    sys.exit("Program self-check failed")
-                continue
-            cycles = re.findall(rf"^CYCLES {pc} (\d+)$",log,re.M)
-            if len(cycles)!=(2 if fn=="native_sum" else 1):
-                sys.exit(f"Unexpected trace for {fn}")
-            # First Rust call uses exactly the C input. The second tests a stack array.
+            cycles = re.findall(rf"^CYCLES {pc} (\d+)$", r["log"], re.M)
+            if len(cycles) != 1:
+                sys.exit(f"Unexpected trace for {fn}: {cycles}")
             results[fn].append(int(cycles[0]))
-        if unit=="native":
-            args = [re.search(rf"break 3 at {pcs[f]}: .*?stack: (.*)",log)[1].split()[3:9]
-                    for f in symbols]
-            if args[0]!=args[1] or args[0][3:]!=["20","00","00"]:
-                sys.exit("C and Rust arguments differ")
+            args.append(re.search(rf"break 3 at {pc}: .*?stack: (.*)", r["log"])[1].split()[6:9])
+        if args[0] != args[1] or args[0] != ["20", "00", "00"]:
+            sys.exit(f"C and Rust lengths differ: {args}")
     return results
+
+
+def bridge_samples(exe):
+    link = (ROOT / "build/rust/bin/RUSTCRC.map").read_text()
+    pc = device.symbol(link, "buffer_sum")
+    results = []
+    for i in range(3):
+        log = sp.check_output([sys.executable, "tios.py", f"break {pc}; ", "test", "RUSTCRC", "demo", "rust"],
+                              cwd=ROOT, env=dict(os.environ, FERRISCE_CEMU=exe), text=True)
+        (ROOT / f"build/native/bridge-{i}.log").write_text(log)
+        cycles = re.findall(rf"^CYCLES {pc} (\d+)$", log, re.M)
+        if len(cycles) != 1:
+            sys.exit(f"Unexpected bridge trace: {cycles}")
+        results.append(int(cycles[0]))
+    return {"buffer_sum": results}
+
 
 if __name__ == "__main__":
     if not os.environ.get("FERRISCE_ROM"):
         sys.exit("FERRISCE_ROM required")
-    sp.run(["./build.sh","build"],check=True)
-    sp.run(["compiler/native.sh"],check=True)
+    (ROOT / "build/native").mkdir(parents=True, exist_ok=True)
+    sp.run(["./build.sh", "build"], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as tmp:
         exe = runner(Path(tmp))
-        report = samples(exe,"native","FERRIS",["native_sum","c_sum"])
-        report.update(samples(exe,"rust","RUSTCRC",["buffer_sum"]))
+        report = native_samples(exe)
+        report.update(bridge_samples(exe))
     for fn, values in report.items():
-        print(fn, values, "median",statistics.median(values))
-    Path("build/native/bench.json").write_text(json.dumps(report,indent=2)+"\n")
+        print(fn, values, "median", statistics.median(values))
+    (ROOT / "build/native/bench.json").write_text(json.dumps(report, indent=2) + "\n")

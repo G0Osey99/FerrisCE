@@ -6,6 +6,8 @@ mod abi;
 mod dispatch;
 mod fmt;
 mod ints;
+#[cfg(target_arch = "ez80")]
+mod sdk;
 mod slices;
 mod strs;
 
@@ -18,7 +20,13 @@ fn tests() -> impl Iterator<Item = &'static Test> {
         #[cfg(not(target_arch = "ez80"))]
         { &[] }
     };
-    [abi::TESTS, native, ints::TESTS, fmt::TESTS, strs::TESTS, slices::TESTS, dispatch::TESTS]
+    let sdk: &'static [Test] = {
+        #[cfg(target_arch = "ez80")]
+        { sdk::TESTS }
+        #[cfg(not(target_arch = "ez80"))]
+        { &[] }
+    };
+    [abi::TESTS, native, ints::TESTS, fmt::TESTS, strs::TESTS, slices::TESTS, dispatch::TESTS, sdk]
         .into_iter()
         .flatten()
 }

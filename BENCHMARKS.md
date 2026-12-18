@@ -1,23 +1,22 @@
-# FerrisCE 0.4 native slice benchmark
+# FerrisCE 0.5 native slice benchmark
 
-Run `source ./env.sh` and `cargo ce native bench`. Three CEmu boots per
-program on the personal ROM gave the following cycles for one 32-byte sum.
-All three runs agreed for each implementation.
+Run `source ./env.sh` and `cargo ce bench` from the SDK root. Each program
+boots three times in an instrumented CEmu on the personal ROM. All three runs
+agreed for each implementation.
 
 | Implementation | Cycles | Relative to direct C |
 | --- | ---: | ---: |
-| C pointer loop | 10,378 | 1.00× |
-| Native Rust slice iterator | 11,504 | 1.11× |
-| Rust through the 0.3 checked accessor | 28,175 | 2.71× |
+| C pointer loop (`c_sum`) | 10,357 | 1.00× |
+| Native Rust slice iterator (`native_sum`) | 10,533 | 1.02× |
+| Rust through the 0.3 checked accessor | 28,175 | 2.72× |
 
-Native Rust used 59.2% fewer cycles than the bridge and 10.9% more than C.
-Both native routines run inside FERRIS.8xp. The benchmark checks that the
-pointer and length on the emulated stack match. Both return 4,254 for 31
-bytes of 129 and one byte of 255. A second Rust call exercises a stack array
-and is excluded from timing. RUSTCRC uses identical data in its own buffer.
-The earlier ce_sum C benchmark below includes range validation and a different
-calling convention. The fixtures are small and code layout can affect timing.
-See build/native/bench.json and build/{native,rust}/compare-*.log.
+Both native routines are in DEVTEST (tests/device, `sdk.rs` and
+`csrc/sdk.c`), built by Cargo with linker-plugin LTO. Each sums 31 bytes of
+129 and one byte of 255 and must return 4,254. The benchmark checks that the
+length on the emulated stack is 32 for both calls and that the whole device
+suite passes during each run. The bridge figure is RUSTCRC's `buffer_sum`.
+In 0.4 the same Rust took 11,504 cycles (1.11×). Raw logs are in
+build/native/.
 
 ## FerrisCE 0.3 measurements
 
