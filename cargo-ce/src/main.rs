@@ -5,12 +5,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const HELP: &str = "FerrisCE 0.5
+const HELP: &str = "FerrisCE 0.6
   cargo ce new NAME        Create a native project (1-8 ASCII letters/digits)
   cargo ce build           Compile with the eZ80 Rust compiler through Cargo
   cargo ce run             Build, run in CEmu, save build/screen.png
   cargo ce test            Build, run in CEmu, require exit status zero and
                            passing ferrisce::testing tests
+  cargo ce size [COUNT]    Build, then list bytes by kind, crate and function
   cargo ce selftest        Run the whole SDK suite (SDK root)
   cargo ce bench | probe   SDK measurements (SDK root)
   cargo ce bridge build|run|test|bench
@@ -112,7 +113,7 @@ fn toolchain_stamp() -> u64 {
         .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
         .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
         .fold(0u64, |h, d| h.wrapping_mul(1_000_003) ^ d.as_nanos() as u64);
-    for var in ["FERRISCE_FAST_F32", "FERRISCE_CODEGEN"] {
+    for var in ["FERRISCE_FAST_F32", "FERRISCE_CODEGEN", "FERRISCE_LLC_FLAGS"] {
         for b in env::var(var).unwrap_or_default().bytes().chain([0]) {
             h = h.wrapping_mul(1_000_003) ^ b as u64;
         }
@@ -153,9 +154,26 @@ fn native_build() -> Res<PathBuf> {
         .ok_or("Cargo built no executable. FerrisCE programs are binaries using ferrisce::entry!")?;
     let dir = Path::new(exe).parent().unwrap().join("ce");
     let name = ce_name()?;
-    println!("Built {}", dir.join(format!("{name}.8xp")).display());
+    let bytes: u64 = fs::read_dir(&dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.8xp")))
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    println!("Built {} ({bytes} bytes)", dir.join(format!("{name}.8xp")).display());
+    if bytes > RAM_BUDGET {
+        eprintln!(
+            "warning: {name} is {bytes} bytes. Programs run from free user RAM (about \
+             {RAM_BUDGET} bytes on an empty calculator), so this one will not start. \
+             See `cargo ce size` for what is large."
+        );
+    }
     Ok(dir)
 }
+
+/// Free user RAM on a TI-84 Plus CE with nothing else in RAM, rounded down.
+/// Large programs ship as AppVars, but CEdev's loader copies them into RAM.
+const RAM_BUDGET: u64 = 150_000;
 
 fn python(script: &str) -> Command {
     let mut cmd = Command::new("python3");
@@ -253,6 +271,14 @@ fn execute() -> Res {
         ["test"] if at_root => sdk_tool("tools/selftest.py")?,
         ["build"] | ["build", "--release"] => {
             native_build()?;
+        }
+        ["size"] | ["size", _] => {
+            let dir = native_build()?;
+            let mut report = python("tools/size.py");
+            report.arg(dir.join(format!("{}.map", ce_name()?))).args(&words[1..]);
+            if !report.status()?.success() {
+                return Err("size report failed".into());
+            }
         }
         ["run"] => emulate(&native_build()?, false)?,
         ["test"] => emulate(&native_build()?, true)?,

@@ -1,4 +1,6 @@
-# FerrisCE 0.5 native slice benchmark
+# FerrisCE 0.6 benchmarks
+
+## Native slice benchmark (0.5)
 
 Run `source ./env.sh` and `cargo ce bench` from the SDK root. Each program
 boots three times in an instrumented CEmu on the personal ROM. All three runs
@@ -20,11 +22,44 @@ build/native/.
 
 ## IEEE f32 cost
 
+Cycles for 8 operations on varied operands, in the instrumented CEmu on the
+personal ROM. "0.5" is the Rust soft-float FerrisCE used before; "0.6" is the
+eZ80 assembly in compiler/rt/ferrisce_f32.s; "TI-OS" is `FERRISCE_FAST_F32=1`.
+
+| Kernel | 0.5 IEEE | 0.6 IEEE | TI-OS | 0.6 / TI-OS |
+| --- | ---: | ---: | ---: | ---: |
+| add | 15,291 | 2,363 | 2,025 | 1.17× |
+| sub | — | 2,396 | 1,869 | 1.28× |
+| mul | 24,024 | 2,484 | 2,278 | 1.09× |
+| div | 51,897 | 3,349 | 3,003 | 1.12× |
+| less than | 4,934 | 1,548 | 891 | 1.74× |
+| i32 to f32 | 19,648 | 6,235 | 3,326 | 1.87× |
+| f32 to i32 | 19,629 | 6,255 | 3,151 | 1.99× |
+
 A kernel of 16 iterations of `a * 1.0001 + 0.5 - (i as f32) / 3.0` with a
-compare took 2,006,465 cycles with FerrisCE's IEEE soft-float and 146,118
-with the TI-OS routines (`FERRISCE_FAST_F32=1`), 13.7× slower. The TI-OS
-routines are not IEEE-correct (see README). Measured once each in the
-instrumented CEmu on the personal ROM.
+compare took 2,006,465 cycles in 0.5, 205,266 in 0.6 and 146,075 with the
+TI-OS routines (1.41×). The TI-OS routines are not IEEE-correct: besides
+lacking NaN and infinity, about 15% of their additions and subtractions of
+ordinary numbers are off by one unit in the last place.
+
+## Code size
+
+Bytes of the .8xp and its AppVars, built with the 0.6 toolchain without and
+with per-function sections (`--gc-sections` can then drop unused code,
+including the runtime helpers LTO keeps).
+
+| Program | One section | Per function |
+| --- | ---: | ---: |
+| New project (`cargo ce new`) | 23,741 | 2,997 |
+| FLIGHT | 24,043 | 3,539 |
+| DEVTEST | 110,126 | 91,229 |
+| DEVFLOAT | 131,136 | 116,753 |
+| DEVWIDE | 100,685 | 96,739 |
+
+Splitting i128 into 64-bit halves instead of 24-bit pieces shrank a probe of
+21 u128 operations to 46 KB; a 16-operation version had been 141 KB.
+`core::fmt::num::udiv_1e19` (u128 `Display`) went from 25,296 to 3,672
+bytes.
 
 ## FerrisCE 0.3 measurements
 

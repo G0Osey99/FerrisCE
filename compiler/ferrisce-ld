@@ -37,7 +37,11 @@ def codegen(bitcode, asm, env):
         optimized = bitcode.with_suffix(".opt.bc")
         subprocess.run([LLVM / "opt", "-passes=default<Oz>", bitcode, "-o", optimized], check=True)
         flags = ["-z80-ieee-float=false"] if os.environ.get("FERRISCE_FAST_F32") == "1" else []
-        subprocess.run([LLVM / "llc", "-O2", "-z80-gas-style", *flags, optimized, "-o", asm], check=True)
+        flags += os.environ.get("FERRISCE_LLC_FLAGS", "").split()
+        # One section per function and object, so --gc-sections drops what the
+        # program never calls (LTO keeps every exported runtime helper).
+        subprocess.run([LLVM / "llc", "-O2", "-z80-gas-style", "-function-sections", "-data-sections",
+                        *flags, optimized, "-o", asm], check=True)
     else:
         subprocess.run(["ez80-clang", "-Oz", "-fno-addrsig", "-mllvm", "-z80-gas-style", "-S",
                         bitcode, "-o", asm], check=True, env=env)

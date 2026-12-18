@@ -57,10 +57,18 @@ Each of these was found by the device or coverage tests:
 | TI-OS f32 routines and flag-based compares | NaN == NaN, `-0.0 != 0.0`, no infinity or subnormals, int-to-float truncates | `-z80-ieee-float` (default on) calls IEEE helpers in builtins.rs |
 | `_drem` is IEEE `remainder`, not `fmod` | `7.5 % 2.0 == -0.5` | Integer fmod in builtins.rs |
 | `_lltof` rounding | `16777217i64 as f32 == 16777218.0` | Correctly rounded conversion in builtins.rs |
+| TI-OS `_ftol` | `-2147483648.0 as i32 == -1` | f32 runtime in compiler/rt/ferrisce_f32.s, called with the TI-OS register convention |
+| i128 arguments and returns | "unable to translate instruction: call" for any non-inlined u128 function | rustc passes 128-bit scalars through memory in both the Rust and C ABIs |
+| i128 division, remainder, multiplication, `checked_mul` and float casts | "unable to legalize" or tens of KB of inline code per use | Libcalls whose operands and result go through stack slots (`legalizeMemoryLibcall`), implemented in builtins.rs |
+| i128 split into 24-bit pieces (5 × 24 + 8) | Byte shuffles through memory wherever i128 met i64 halves: 40 KB functions, and a wrong sign in `i128 as f64` | i128 is split into 64-bit halves first, which share the i64 layout |
+| Frame offsets beyond IX's ±127 | The address arithmetic clobbered the carry of a folded `adc a, (ix+d)`, setting the top byte of every element of a large u128 array | Keep flags the rewritten instruction itself reads; reuse a scratch register only if nothing later reads it |
+| LTO keeps every exported runtime helper | A new project was 24 KB | `llc -function-sections -data-sections`, so `--gc-sections` drops unused code (3 KB) |
 
 ## Known gaps
 
 `python3 compiler/coverage.py` compiles every non-generic function in
-`core.bc` separately. Four fail: `u128`/`i128` division (the backend cannot
-return i128 from a libcall) and `i128::from_str_radix` overflow checks.
-There is no `alloc` and proc-macro crates cannot be built for eZ80.
+`core.bc` separately; all 740 compile. `llc -verify-machineinstrs` still
+reports reads of undefined registers after post-RA pseudo expansion in large
+i128 functions (`or a, a` on an undefined A, and C); every differential test
+passes, but these deserve a look. There is no `alloc` and proc-macro crates
+cannot be built for eZ80.

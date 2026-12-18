@@ -615,10 +615,10 @@ index 06f01ae..89bed54 100644
              rustc_abi::Integer::I128 => IntegerLength::I128,
 diff --git a/compiler/rustc_target/src/abi/call/ez80.rs b/compiler/rustc_target/src/abi/call/ez80.rs
 new file mode 100644
-index 0000000..edac334
+index 0000000..a562857
 --- /dev/null
 +++ b/compiler/rustc_target/src/abi/call/ez80.rs
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,56 @@
 +// eZ80 ADL C ABI, matching the CE-Programming clang Z80ABIInfo.
 +//
 +// That ABI is clang's DefaultABIInfo with integer extension removed:
@@ -651,11 +651,17 @@ index 0000000..edac334
 +    }
 +}
 +
++/// i128/u128 have no C type in CEdev and the backend cannot pass or return
++/// them in registers, so they go through memory.
++fn is_wide<'a, Ty>(arg: &ArgAbi<'a, Ty>) -> bool {
++    matches!(arg.layout.abi, crate::abi::Abi::Scalar(_)) && arg.layout.size.bytes() > 8
++}
++
 +pub(crate) fn compute_abi_info<'a, Ty, C>(_cx: &C, fn_abi: &mut FnAbi<'a, Ty>)
 +where
 +    Ty: TyAbiInterface<'a, C> + Copy,
 +{
-+    if !fn_abi.ret.is_ignore() && is_record(&fn_abi.ret) {
++    if !fn_abi.ret.is_ignore() && (is_record(&fn_abi.ret) || is_wide(&fn_abi.ret)) {
 +        fn_abi.ret.make_indirect();
 +    }
 +    for arg in fn_abi.args.iter_mut() {
@@ -664,6 +670,8 @@ index 0000000..edac334
 +        }
 +        if is_record(arg) {
 +            arg.pass_by_stack_offset(None);
++        } else if is_wide(arg) {
++            arg.make_indirect();
 +        }
 +    }
 +}
@@ -767,10 +775,10 @@ index 17eddbf..579645a 100644
                  }
  
 diff --git a/compiler/rustc_ty_utils/src/abi.rs b/compiler/rustc_ty_utils/src/abi.rs
-index deda16b..569a5b4 100644
+index deda16b..f42116f 100644
 --- a/compiler/rustc_ty_utils/src/abi.rs
 +++ b/compiler/rustc_ty_utils/src/abi.rs
-@@ -728,6 +728,17 @@ fn fn_abi_adjust_for_abi<'tcx>(
+@@ -728,6 +728,27 @@ fn fn_abi_adjust_for_abi<'tcx>(
                  };
              }
  
@@ -780,6 +788,16 @@ index deda16b..569a5b4 100644
 +                && arg_idx.is_none()
 +                && abi != SpecAbi::RustIntrinsic
 +                && matches!(arg.layout.abi, Abi::ScalarPair(..))
++            {
++                arg.make_indirect();
++                return;
++            }
++
++            // Nor can it pass or return a 128-bit integer in registers.
++            if tcx.sess.target.arch == "ez80"
++                && abi != SpecAbi::RustIntrinsic
++                && matches!(arg.layout.abi, Abi::Scalar(_))
++                && arg.layout.size.bytes() > 8
 +            {
 +                arg.make_indirect();
 +                return;
