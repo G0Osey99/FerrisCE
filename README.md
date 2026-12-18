@@ -64,9 +64,43 @@ fn run() -> u8 {
 
 CE.name holds the calculator name. Projects are ordinary Cargo packages:
 dependencies, modules, generics, traits, closures, `core::fmt`, slices,
-iterators, sorting, `str` parsing, u64/i64 and u128/i128 math and f32/f64 all work. There
+iterators, fixed-capacity collections, sorting, `str` parsing, u64/i64 and u128/i128 math and f32/f64 all work. There
 is an optional heap and no `std`. Each project points at this checkout's ferrisce
 crate by absolute path.
+
+## Fixed collections
+
+[`ferrisce::fixed`](ferrisce/src/fixed.rs) needs no heap feature and no
+allocator. `FixedVec<T, N>`, `FixedDeque<T, N>` (a ring buffer) and
+`FixedString<N>` keep up to `N` elements or bytes inline.
+
+```rust
+use core::fmt::Write;
+use ferrisce::fixed::{FixedDeque, FixedString, FixedVec};
+
+static mut QUEUE: FixedDeque<usize, 1024> = FixedDeque::new();
+
+fn example() -> u8 {
+    let mut hits = FixedVec::<u16, 16>::new();
+    if hits.push(42).is_err() { return 1; }
+    let mut label = FixedString::<20>::new();
+    if write!(label, "SCORE {}", hits[0]).is_err() { return 2; }
+    0
+}
+```
+
+- A full collection returns the rejected element (`push`, `insert`,
+  `push_back`, `push_front`) or `CapacityError` (`extend_from_slice`,
+  `push_str`) and adds nothing. Out-of-range positions return `None` or
+  `Err` instead of panicking.
+- `FixedVec` dereferences to a slice for indexing, sorting and searching.
+  `FixedString` implements `fmt::Write`. Each piece is written whole or
+  not at all, so a failed `write!` keeps the pieces before it.
+- A value is as large as its capacity. The stack holds about 4 KB, so put
+  large collections in a `static` (zero bytes in the .8xp, since it lands in
+  .bss) or behind `memory::try_array` with the heap feature.
+- The deque wraps by subtraction rather than `%`, which is a library call
+  on the eZ80.
 
 ## Heap and storage
 
@@ -150,6 +184,7 @@ uses the same artwork, levels and save format.
 
 | Module | Contents |
 | --- | --- |
+| `fixed` | Heap-free `FixedVec`, `FixedDeque` ring buffer and `FixedString` with `fmt::Write` |
 | `memory` | Optional CEdev global allocator, fallible heap arrays and memory statistics |
 | `time` | Wrapping clock ticks at 32,768 Hz and fractional frame pacing with `FrameClock` |
 | `save` | Two-slot versioned records with CRC checks and read-back verification |
@@ -173,7 +208,7 @@ written entirely in Rust.
 | [tests/memory](tests/memory) (MEMTEST) | Containers, allocation failures, alignment through 256 bytes, heap pressure, reuse, journal recovery, graphics and frame timing |
 | [PULSE](examples/pulse) | Rust and C solve level one, compare three full LCD states, advance and verify score persistence on relaunch, then clear all three levels in one session with matching LCDs and wrap back to level one |
 | [ROUTE](examples/route) and [CONTRAST](examples/contrast) | Breadth-first maze distances and histogram equalization with verified checksums and matched CEdev applications |
-| [tests/device](tests/device) (DEVTEST) | 36 tests and 17 values compared with the host bit for bit: Rust and C ABI (scalars, records, callbacks, `sizeof` agreement with CEdev clang), 24-bit `usize`/`isize`, u8–u64 arithmetic, `core::fmt`, `str` and UTF-8, slices and sorting, trait objects, closures, statics, the 0.4 CORETEST/FERRIS kernels and the SDK modules against TI-OS |
+| [tests/device](tests/device) (DEVTEST) | 41 tests and 18 values compared with the host bit for bit: Rust and C ABI (scalars, records, callbacks, `sizeof` agreement with CEdev clang), 24-bit `usize`/`isize`, u8–u64 arithmetic, `core::fmt`, `str` and UTF-8, slices and sorting, fixed-capacity collections, trait objects, closures, statics, the 0.4 CORETEST/FERRIS kernels and the SDK modules against TI-OS |
 | [tests/floats](tests/floats) (DEVFLOAT) | f32/f64 arithmetic, conversions, formatting and parsing, IEEE special values, 1,600 pseudo-random f32 +−×÷ results and 300 pairs of remainders, compares and casts on arbitrary bit patterns, all compared with the host |
 | [tests/wide](tests/wide) (DEVWIDE) | u128/i128 arithmetic, division, checked and wrapping multiplication, shifts, rotates, conversions to and from f32/f64, `Display`, hex and `from_str_radix`, and large stack arrays of u128, compared with the host |
 | [compiler/coverage.py](compiler/coverage.py) | Compiles each of core's 740 non-generic functions on its own (all 740 pass) |

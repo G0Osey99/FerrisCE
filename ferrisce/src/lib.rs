@@ -19,6 +19,7 @@ pub mod os;
 #[cfg(target_arch = "ez80")]
 pub mod rt;
 pub mod testing;
+pub mod fixed;
 
 #[cfg(not(target_arch = "ez80"))]
 mod bridge;
