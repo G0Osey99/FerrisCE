@@ -99,7 +99,7 @@ index 298cac2..60172a1 100644
          Primitive::Int(Integer::I64, _) => cx.type_i64(),
          Primitive::Float(Float::F16) => cx.type_f16(),
 diff --git a/compiler/rustc_codegen_llvm/src/builder.rs b/compiler/rustc_codegen_llvm/src/builder.rs
-index dbf5298..1cb6bc2 100644
+index dbf5298..d9e9a6c 100644
 --- a/compiler/rustc_codegen_llvm/src/builder.rs
 +++ b/compiler/rustc_codegen_llvm/src/builder.rs
 @@ -348,12 +348,14 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
@@ -140,6 +140,39 @@ index dbf5298..1cb6bc2 100644
                  Uint(U32) => "llvm.umul.with.overflow.i32",
                  Uint(U64) => "llvm.umul.with.overflow.i64",
                  Uint(U128) => "llvm.umul.with.overflow.i128",
+@@ -1501,6 +1506,32 @@ impl<'a, 'll, 'tcx> Builder<'a, 'll, 'tcx> {
+         let float_width = self.cx.float_width(float_ty);
+         let int_width = self.cx.int_width(int_ty);
+ 
++        // The eZ80 backend cannot legalize llvm.fpto[su]i.sat. Clamp with
++        // compares around a plain conversion. Powers of two up to 2^128 are
++        // exact in every float type, so the bounds need no rounding.
++        if self.cx.sess().target.arch == "ez80" && vector_length.is_none() && int_width <= 128 {
++            let bits = int_width as u32;
++            let pow2 = |e: u32| self.cx.const_real(float_ty, 2f64.powi(e as i32));
++            let raw = if signed { self.fptosi(val, dest_ty) } else { self.fptoui(val, dest_ty) };
++            let int_max = if signed { (1u128 << (bits - 1)) - 1 } else { u128::MAX >> (128 - bits) };
++            let hi = if signed { pow2(bits - 1) } else { pow2(bits) };
++            let too_big = self.fcmp(RealPredicate::RealOGE, val, hi);
++            let max = self.cx.const_uint_big(int_ty, int_max);
++            let r = self.select(too_big, max, raw);
++            return if signed {
++                let lo = self.cx.const_real(float_ty, -(2f64.powi(bits as i32 - 1)));
++                let too_small = self.fcmp(RealPredicate::RealOLT, val, lo);
++                let min = self.cx.const_uint_big(int_ty, 1u128 << (bits - 1));
++                let r = self.select(too_small, min, r);
++                let nan = self.fcmp(RealPredicate::RealUNO, val, val);
++                self.select(nan, self.cx.const_uint(int_ty, 0), r)
++            } else {
++                // Also true for NaN.
++                let not_positive = self.fcmp(RealPredicate::RealULE, val, self.cx.const_real(float_ty, -1.0));
++                self.select(not_positive, self.cx.const_uint(int_ty, 0), r)
++            };
++        }
++
+         let instr = if signed { "fptosi" } else { "fptoui" };
+         let name = if let Some(vector_length) = vector_length {
+             format!("llvm.{instr}.sat.v{vector_length}i{int_width}.v{vector_length}f{float_width}")
 diff --git a/compiler/rustc_codegen_llvm/src/context.rs b/compiler/rustc_codegen_llvm/src/context.rs
 index c836dd5..efbc12d 100644
 --- a/compiler/rustc_codegen_llvm/src/context.rs

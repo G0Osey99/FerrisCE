@@ -18,6 +18,14 @@ suite passes during each run. The bridge figure is RUSTCRC's `buffer_sum`.
 In 0.4 the same Rust took 11,504 cycles (1.11×). Raw logs are in
 build/native/.
 
+## IEEE f32 cost
+
+A kernel of 16 iterations of `a * 1.0001 + 0.5 - (i as f32) / 3.0` with a
+compare took 2,006,465 cycles with FerrisCE's IEEE soft-float and 146,118
+with the TI-OS routines (`FERRISCE_FAST_F32=1`), 13.7× slower. The TI-OS
+routines are not IEEE-correct (see README). Measured once each in the
+instrumented CEmu on the personal ROM.
+
 ## FerrisCE 0.3 measurements
 
 Run `source ./env.sh` then `cargo ce bench` in this checkout. The command

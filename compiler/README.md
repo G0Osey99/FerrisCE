@@ -1,55 +1,66 @@
 # FerrisCE native compiler
 
-The local Git checkout at `.tools/rustc-ce` tracks the compiler and core
-subtrees of the verified Rust 1.83 source release on branch codex/ferrisce.
-Commit 2b6905d contains the changes. [ferrisce.patch](ferrisce.patch) is
-the same diff, checked against the baseline index. No remote fork is required.
+Three pieces turn Rust into calculator programs:
 
-## Build and test
+1. **rustc fork** (`.tools/rustc-ce`, Rust 1.83 compiler and core with
+   [ferrisce.patch](ferrisce.patch)). Adds the `ez80-none-elf` target.
+2. **CE LLVM** (`.tools/llvm-ce`, CE-Programming/llvm-project ef28e9c with
+   [llvm.patch](llvm.patch)). Machine code generation.
+3. **Cargo integration**: [rustc-dispatch](rustc-dispatch) sends eZ80 builds to
+   the fork and host builds (build scripts) to stock rustc.
+   `-Clinker-plugin-lto` makes every rlib hold LLVM bitcode, and
+   [ferrisce-ld](ferrisce-ld) is the linker: it links the crate graph's
+   bitcode with `ez80-link`, optimizes it for size with `opt`, generates
+   assembly with `llc` and hands it to CEdev's make for the C runtime,
+   `csrc/` C files, LibLoad stubs and packaging.
 
-This Mac already has a built compiler. From the SDK root run
+[core.sh](core.sh) builds `libcore.rlib` and `libcompiler_builtins.rlib`
+(from [builtins.rs](builtins.rs)) into `.tools/sysroot`. cargo-ce passes a
+sysroot fingerprint so Cargo rebuilds when core changes.
 
-```sh
-source ./env.sh
-cargo ce probe
-cargo ce native test
-cargo ce native bench
-(cd examples/orbit && cargo ce native test)
-python3 tests/scaffold.py
-```
+## Rebuilding
 
-To recreate the local tools on Apple Silicon, first provide the Rust and
-CEdev host packages in ../README.md. Install CMake, Ninja, Apple command
-line tools, Python 3 and Git. Run `compiler/bootstrap.sh`. It downloads
-and checks Rust 1.83.0 and CE LLVM ef28e9c54cd1333a6091ab2ffbd315b465fc5090,
-applies the patch on initial extraction, builds the Z80-only LLVM shared
-library, builds rustc with the llvm feature and produces the target sysroot.
-The local tools and builds use about 13 GiB. Allow extra space for rebuilding.
-Existing source directories are reused. For changes to rustc in this checkout
-run `compiler/build-rustc.sh build --features llvm` and `compiler/core.sh`.
-The executable wrapper is `compiler/rustc-ce`. It sets its own dynamic
-library paths. The unmodified compiler stays installed alongside it.
+Install CMake, Ninja, Apple command line tools, Python 3 and Git, provide the
+host Rust and CEdev packages (see ../README.md) and run
+`compiler/bootstrap.sh`. It downloads and verifies Rust 1.83.0 and CE LLVM,
+applies both patches, builds the Z80-only LLVM with `llc`, `opt`,
+`llvm-extract` and `llvm-nm`, builds rustc and the sysroot. Allow about
+14 GiB. After editing the fork run `compiler/build-rustc.sh build --features
+llvm` and `compiler/core.sh`; after editing LLVM run `ninja -C
+.tools/llvm-ce/out llc opt`. `FERRISCE_CODEGEN=cedev` makes ferrisce-ld use
+CEdev's prebuilt `ez80-clang` instead (same LLVM, without the fixes below).
 
-## Scope
+## eZ80 ABI
 
-* The eZ80 ADL target has a three-byte data pointer, usize, isize and C int.
-  A byte slice reference is six bytes. The backend emits GNU-style assembly
-  directly. CEdev assembles it, links the C runtime and packages the program.
-* Core builds as target metadata with encoded MIR. LLVM generates machine
-  code for the functions used by these tests. This is a partial core port.
-  No complete core archive, allocator, standard library or general panic
-  runtime is supplied. CEdev provides the arithmetic and memory helpers.
-  Untested intrinsics, non-inlined dependencies or unusual layouts can
-  still fail to compile or link. Only pass tested scalar and pointer types
-  through the C ABI. Avoid passing slices or structs directly to C.
-* The CLI directly invokes the fork on src/lib.rs and the local ferrisce
-  crate. It does not yet resolve arbitrary Cargo dependency graphs for eZ80.
-* PTRTEST checks a high RAM pointer and its byte. FERRIS checks slice
-  iteration, a local array, layout and arithmetic. The C harness owns
-  startup and output. FLIGHT uses a Rust animation loop body with the
-  GraphX font, palette and page swap managed by C. Its display test
-  checks a stable title, movement in three frames and launcher return.
-  GraphX and LibLoad were already present on the test ROM.
-* Recreate the optional 10-second video with FFmpeg installed by running
-  `FERRISCE_CAPTURE=1 cargo ce native test`. The 200 frames come from CEmu
-  at 50 ms intervals. The result is build/flight/flight.mp4.
+* Pointers, `usize`, `isize` and C `int` are 3 bytes; `&[T]` is 6.
+* C: `short` is 2-byte aligned in structs, so Rust `u16`/`i16` are too;
+  `long` 4, `long long` 8, `double` 4 (`core::ffi::c_double` is `f32`),
+  `char` signed. Structs and unions are passed by value on the stack and
+  returned through a hidden pointer, like CEdev clang. `#[repr(C)]` types,
+  callbacks and C-to-Rust calls are checked against clang in tests/device.
+* Rust ABI: two-scalar values (`Option<usize>`, `&str`, `(u8, u16)`) are
+  returned through memory because the backend cannot return first-class
+  aggregates.
+
+## Backend fixes (llvm.patch, ferrisce.patch, builtins.rs)
+
+Each of these was found by the device or coverage tests:
+
+| Problem | Effect before | Fix |
+| --- | --- | --- |
+| Calls returning `{i1, i24}` aggregates | Backend crash (`split_once`, `checked_*`) | rustc returns scalar pairs indirectly |
+| `icmp` on i40 from `raw_eq` | Crash comparing `[u8; 5]` | rustc only uses integer compares for legal widths |
+| `llvm.fpto[su]i.sat` | Every float-to-int `as` failed to compile | rustc clamps with compares around `fptosi` |
+| Overflow flag of `__mulosi4` read as 4 bytes | Wrong `checked_mul` | builtins write a 4-byte flag |
+| `selectInsert` with non-R register classes | Float parsing (`dec2flt`) failed to compile | Normalize classes, copy to the destination class |
+| Tail-call checks mutate split flags | Wrong i64 results when a C-convention function returns a `fastcc` call's i64 (affects CEdev C with LTO too) | Analyze copies |
+| TI-OS f32 routines and flag-based compares | NaN == NaN, `-0.0 != 0.0`, no infinity or subnormals, int-to-float truncates | `-z80-ieee-float` (default on) calls IEEE helpers in builtins.rs |
+| `_drem` is IEEE `remainder`, not `fmod` | `7.5 % 2.0 == -0.5` | Integer fmod in builtins.rs |
+| `_lltof` rounding | `16777217i64 as f32 == 16777218.0` | Correctly rounded conversion in builtins.rs |
+
+## Known gaps
+
+`python3 compiler/coverage.py` compiles every non-generic function in
+`core.bc` separately. Four fail: `u128`/`i128` division (the backend cannot
+return i128 from a libcall) and `i128::from_str_radix` overflow checks.
+There is no `alloc` and proc-macro crates cannot be built for eZ80.

@@ -1,0 +1,195 @@
+diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp
+--- a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-12-18 01:08:36
++++ b/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-12-18 01:08:36
+@@ -716,8 +716,14 @@
+     splitToValueTypes(Info.OrigRet, InArgs, DL, Info.CallConv);
+   }
+ 
+-  bool CanTailCallOpt =
+-      isEligibleForTailCallOptimization(MIRBuilder, Info, InArgs, OutArgs);
++  // The eligibility checks run determineAssignments, which extends each
++  // ArgInfo's split flags in place. Analyze copies so the real lowering below
++  // starts from fresh flags; otherwise a multi-part value (i64 split into
++  // i24, i24, i16) returned from a callee with a different calling convention
++  // than the caller is assigned to the wrong registers.
++  SmallVector<ArgInfo, 8> InArgsCheck(InArgs), OutArgsCheck(OutArgs);
++  bool CanTailCallOpt = isEligibleForTailCallOptimization(
++      MIRBuilder, Info, InArgsCheck, OutArgsCheck);
+ 
+   // We must emit a tail call if we have musttail.
+   if (Info.IsMustTailCall && !CanTailCallOpt) {
+diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp
+--- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 01:08:36
++++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 01:08:36
+@@ -2219,6 +2219,24 @@
+   Register InsertReg = I.getOperand(2).getReg();
+   const TargetRegisterClass *InsertRC = getRegClass(InsertReg, MRI);
+ 
++  // Values may arrive constrained to special classes (for example O24 from a
++  // pointer offset). The memory path below needs plain R8/R16/R24 classes.
++  auto IsPlainRC = [](const TargetRegisterClass *RC) {
++    return RC == &Z80::R8RegClass || RC == &Z80::R16RegClass ||
++           RC == &Z80::R24RegClass;
++  };
++  auto NormalizeRC = [&](Register Reg, const TargetRegisterClass *&RC) {
++    if (IsPlainRC(RC))
++      return true;
++    const TargetRegisterClass *NewRC = selectRRegClass(Reg, MRI);
++    if (!NewRC)
++      return false;
++    if (!Reg.isPhysical() && !RBI.constrainGenericRegister(Reg, *NewRC, MRI))
++      return false;
++    RC = NewRC;
++    return true;
++  };
++
+   unsigned Offset = I.getOperand(3).getImm();
+ 
+   unsigned SubIdx = getSubRegIndex(TRI.getRegSizeInBits(*InsertRC), Offset);
+@@ -2227,6 +2245,17 @@
+     I.tieOperands(0, 1);
+     I.getOperand(3).setImm(SubIdx);
+   } else if (Offset % 8 == 0) {
++    if (!NormalizeRC(SrcReg, SrcRC) || !NormalizeRC(InsertReg, InsertRC))
++      return false;
++    // Load the result into a plain register, then copy it to the destination
++    // class the rest of the function expects.
++    Register FinalDstReg = DstReg;
++    const TargetRegisterClass *FinalDstRC = DstRC;
++    if (!IsPlainRC(DstRC)) {
++      const TargetRegisterClass *PlainRC = SrcRC;
++      DstReg = MRI.createVirtualRegister(PlainRC);
++      DstRC = PlainRC;
++    }
+     Register WideDstReg = DstReg;
+     const TargetRegisterClass *WideDstRC = DstRC;
+     Register WideSrcReg = SrcReg;
+@@ -2284,6 +2313,11 @@
+     if (WideDstReg != DstReg) {
+       if (!select(*MIB.buildTrunc(DstReg, WideDstReg)) ||
+           !RBI.constrainGenericRegister(WideDstReg, *WideDstRC, MRI))
++        return false;
++    }
++    if (FinalDstReg != DstReg) {
++      MIB.buildCopy(FinalDstReg, DstReg);
++      if (!RBI.constrainGenericRegister(FinalDstReg, *FinalDstRC, MRI))
+         return false;
+     }
+     I.eraseFromParent();
+diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp
+--- a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 01:08:36
++++ b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 01:08:36
+@@ -1107,6 +1107,31 @@
+   assert(MRI.getType(DstReg) == LLT::scalar(1) && !OpTy.isVector() &&
+          MRI.getType(RHSReg) == OpTy && "Unexpected type");
+ 
++  if (MI.getOpcode() == G_FCMP && Z80IEEEFloat) {
++    // __ferrisce_fcmp{32,64} return 0 (equal), 1 (greater), 2 (less) or
++    // 3 (unordered), the bit positions of FCMP_OEQ, FCMP_OGT, FCMP_OLT and
++    // FCMP_UNO in a predicate, so the predicate's own bits are the truth table.
++    auto &Ctx = MIRBuilder.getMF().getFunction().getContext();
++    LLT s8 = LLT::scalar(8);
++    Type *FTy = OpSize == 32 ? Type::getFloatTy(Ctx) : Type::getDoubleTy(Ctx);
++    Register CodeReg = MRI.createGenericVirtualRegister(s8);
++    CallLowering::ArgInfo CodeArg(CodeReg, Type::getInt8Ty(Ctx),
++                                  CallLowering::ArgInfo::NoArgIndex);
++    CallLowering::ArgInfo Args[2] = {{LHSReg, FTy, 0}, {RHSReg, FTy, 1}};
++    auto Result = createLibcall(
++        MIRBuilder, OpSize == 32 ? "__ferrisce_fcmp32" : "__ferrisce_fcmp64",
++        CodeArg, Args, CallingConv::C, LocObserver, &MI);
++    if (Result != LegalizerHelper::Legalized)
++      return Result;
++    auto Table = MIRBuilder.buildConstant(s8, unsigned(Pred) & 15);
++    auto Bit = MIRBuilder.buildAnd(
++        s8, MIRBuilder.buildLShr(s8, Table, CodeReg),
++        MIRBuilder.buildConstant(s8, 1));
++    MIRBuilder.buildTrunc(DstReg, Bit);
++    MI.eraseFromParent();
++    return LegalizerHelper::Legalized;
++  }
++
+   Type *Ty;
+   RTLIB::Libcall Libcall;
+   bool IsSigned, IsSwapped, IsConst;
+diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISelLowering.cpp
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 01:08:36
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 01:08:36
+@@ -19,6 +19,11 @@
+ #include "llvm/Support/KnownBits.h"
+ using namespace llvm;
+ 
++cl::opt<bool> llvm::Z80IEEEFloat(
++    "z80-ieee-float", cl::init(true),
++    cl::desc("Lower f32 arithmetic and float compares to IEEE-correct "
++             "__ferrisce_* helpers"));
++
+ #define DEBUG_TYPE "z80-isel"
+ 
+ void Z80TargetLowering::setLibcall(RTLIB::Libcall Call, const char *Name,
+@@ -180,10 +185,17 @@
+   setLibcall(RTLIB::BSWAP_I48,        "_i48bswap",   CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::BSWAP_I64,        "_llbswap",    CallingConv::Z80_LibCall   );
+ 
+-  setLibcall(RTLIB::ADD_F32,          "_fadd",       CallingConv::Z80_LibCall_L );
+-  setLibcall(RTLIB::SUB_F32,          "_fsub",       CallingConv::Z80_LibCall_L );
+-  setLibcall(RTLIB::MUL_F32,          "_fmul",       CallingConv::Z80_LibCall_L );
+-  setLibcall(RTLIB::DIV_F32,          "_fdiv",       CallingConv::Z80_LibCall_L );
++  if (Z80IEEEFloat) {
++    setLibcall(RTLIB::ADD_F32,        "__ferrisce_fadd", CallingConv::C        );
++    setLibcall(RTLIB::SUB_F32,        "__ferrisce_fsub", CallingConv::C        );
++    setLibcall(RTLIB::MUL_F32,        "__ferrisce_fmul", CallingConv::C        );
++    setLibcall(RTLIB::DIV_F32,        "__ferrisce_fdiv", CallingConv::C        );
++  } else {
++    setLibcall(RTLIB::ADD_F32,        "_fadd",       CallingConv::Z80_LibCall_L );
++    setLibcall(RTLIB::SUB_F32,        "_fsub",       CallingConv::Z80_LibCall_L );
++    setLibcall(RTLIB::MUL_F32,        "_fmul",       CallingConv::Z80_LibCall_L );
++    setLibcall(RTLIB::DIV_F32,        "_fdiv",       CallingConv::Z80_LibCall_L );
++  }
+   setLibcall(RTLIB::REM_F32,          "_frem",       CallingConv::Z80_LibCall_L );
+   setLibcall(RTLIB::NEG_F32,          "_fneg",       CallingConv::Z80_LibCall_L );
+   setLibcall(RTLIB::CMP_F32,          "_fcmp",       CallingConv::Z80_LibCall_F );
+@@ -195,12 +207,27 @@
+   setLibcall(RTLIB::SINTTOFP_I64_F32, "_lltof",      CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::UINTTOFP_I32_F32, "_ultof",      CallingConv::Z80_LibCall_L );
+   setLibcall(RTLIB::UINTTOFP_I64_F32, "_ulltof",     CallingConv::Z80_LibCall   );
++  if (Z80IEEEFloat) {
++    // TI-OS keeps +0.0 for -(0.0), truncates instead of rounding int to
++    // float and saturates f32 to u32 at 2^31; CEdev's _lltof rounds ties
++    // away from even. CEdev's _drem computes IEEE
++    // remainder(), not the fmod that LLVM's frem means.
++    setLibcall(RTLIB::REM_F32,          "__ferrisce_fmodf", CallingConv::C);
++    setLibcall(RTLIB::FPTOUINT_F32_I32, "__ferrisce_ftoul", CallingConv::C);
++    setLibcall(RTLIB::NEG_F32,          "__ferrisce_fneg", CallingConv::C);
++    setLibcall(RTLIB::SINTTOFP_I32_F32, "__ferrisce_ltof", CallingConv::C);
++    setLibcall(RTLIB::UINTTOFP_I32_F32, "__ferrisce_ultof", CallingConv::C);
++    setLibcall(RTLIB::SINTTOFP_I64_F32, "__ferrisce_lltof", CallingConv::C);
++    setLibcall(RTLIB::UINTTOFP_I64_F32, "__ferrisce_ulltof", CallingConv::C);
++  }
+ 
+   setLibcall(RTLIB::ADD_F64,          "_dadd",       CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::SUB_F64,          "_dsub",       CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::MUL_F64,          "_dmul",       CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::DIV_F64,          "_ddiv",       CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::REM_F64,          "_drem",       CallingConv::Z80_LibCall   );
++  if (Z80IEEEFloat)
++    setLibcall(RTLIB::REM_F64,        "__ferrisce_fmod", CallingConv::C);
+   setLibcall(RTLIB::NEG_F64,          "_dneg",       CallingConv::Z80_LibCall   );
+   setLibcall(RTLIB::CMP_F64,          "_dcmp",       CallingConv::Z80_LibCall_F );
+   setLibcall(RTLIB::FPEXT_F32_F64,    "_ftod",       CallingConv::Z80_LibCall   );
+diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLowering.h
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 01:08:37
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 01:08:37
+@@ -17,7 +17,14 @@
+ 
+ #include "llvm/CodeGen/TargetLowering.h"
+ 
++#include "llvm/Support/CommandLine.h"
++
+ namespace llvm {
++/// Use IEEE-correct float helpers (__ferrisce_*) for f32 arithmetic and all
++/// float compares instead of the TI-OS f32 routines and flag-based compares,
++/// which mishandle NaN, infinities, signed zero and subnormals.
++extern cl::opt<bool> Z80IEEEFloat;
++
+ class Z80Subtarget;
+ class Z80TargetMachine;

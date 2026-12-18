@@ -47,14 +47,5 @@ fn run() -> u8 {
 
 #[cfg(not(target_arch = "ez80"))]
 fn main() {
-    let mut failed = false;
-    for t in tests() {
-        let r = (t.run)();
-        failed |= r.is_err();
-        println!("FERRISCE-TEST {} {}", t.name, match r { Ok(()) => "ok".into(), Err(l) => format!("FAIL line {l}") });
-    }
-    for v in values() {
-        println!("FERRISCE-VAL {} {:x}", v.name, (v.run)());
-    }
-    std::process::exit(failed as i32);
+    ferrisce::testing::host_main(tests(), values());
 }

@@ -21,6 +21,28 @@ CEDEV = SDK / ".tools" / "CEdev"
 BITCODE = b"BC\xc0\xde"
 
 
+LLVM = Path(__file__).resolve().parents[1] / ".tools/llvm-ce/out/bin"
+
+
+def codegen(bitcode, asm, env):
+    """Optimize for size and emit eZ80 assembly.
+
+    FerrisCE's LLVM build carries backend fixes (compiler/llvm.patch) that the
+    CEdev release lacks, so it is used when built. FERRISCE_CODEGEN=cedev
+    forces CEdev's ez80-clang (same LLVM commit, without the fixes).
+    FERRISCE_FAST_F32=1 keeps the TI-OS f32 routines: faster, but not IEEE
+    (no NaN, infinity or subnormals, and -0.0 != 0.0).
+    """
+    if os.environ.get("FERRISCE_CODEGEN") != "cedev" and (LLVM / "llc").exists():
+        optimized = bitcode.with_suffix(".opt.bc")
+        subprocess.run([LLVM / "opt", "-passes=default<Oz>", bitcode, "-o", optimized], check=True)
+        flags = ["-z80-ieee-float=false"] if os.environ.get("FERRISCE_FAST_F32") == "1" else []
+        subprocess.run([LLVM / "llc", "-O2", "-z80-gas-style", *flags, optimized, "-o", asm], check=True)
+    else:
+        subprocess.run(["ez80-clang", "-Oz", "-fno-addrsig", "-mllvm", "-z80-gas-style", "-S",
+                        bitcode, "-o", asm], check=True, env=env)
+
+
 def ar_members(data):
     """Yield (name, bytes) for GNU and BSD ar archives."""
     if not data.startswith(b"!<arch>\n"):
@@ -99,8 +121,7 @@ def main(argv):
         project = tmp / "ce"
         (project / "src").mkdir(parents=True)
         (tmp / "CEdev").symlink_to(CEDEV)
-        subprocess.run(["ez80-clang", "-Oz", "-fno-addrsig", "-mllvm", "-z80-gas-style", "-S",
-                        tmp / "linked.bc", "-o", project / "src" / "rust.s"], check=True, env=env)
+        codegen(tmp / "linked.bc", project / "src" / "rust.s", env)
         csrc = manifest / "csrc"
         if csrc.is_dir():
             for f in csrc.iterdir():

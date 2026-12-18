@@ -20,12 +20,13 @@ fi
 if [[ ! -d llvm-ce ]]; then
     mkdir llvm-ce
     tar -xzf ce-llvm.tar.gz -C llvm-ce --strip-components 1 '*/llvm' '*/cmake' '*/third-party'
+    patch -d llvm-ce -p1 < "$root/compiler/llvm.patch"
 fi
 cmake -S llvm-ce/llvm -B llvm-ce/out -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DLLVM_TARGETS_TO_BUILD='' \
     -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=Z80 -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_ZLIB=OFF \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_BINDINGS=OFF
-ninja -C llvm-ce/out -j "${JOBS:-12}" LLVM llvm-config
+ninja -C llvm-ce/out -j "${JOBS:-12}" LLVM llvm-config llc opt llvm-extract llvm-nm
 cd "$root"
 compiler/build-rustc.sh build --features llvm
 compiler/core.sh

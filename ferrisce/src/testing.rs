@@ -63,6 +63,28 @@ pub fn run_iter<'a>(
     (fail != 0) as u8
 }
 
+/// Host counterpart of [run_iter]: print the same lines with std and exit
+/// nonzero on failure. Requires a std host build of the test crate.
+#[cfg(not(target_arch = "ez80"))]
+pub fn host_main<'a>(tests: impl Iterator<Item = &'a Test>, values: impl Iterator<Item = &'a Value>) -> ! {
+    extern crate std;
+    use std::println;
+    let mut failed = false;
+    for t in tests {
+        match (t.run)() {
+            Ok(()) => println!("FERRISCE-TEST {} ok", t.name),
+            Err(line) => {
+                failed = true;
+                println!("FERRISCE-TEST {} FAIL line {line}", t.name)
+            }
+        }
+    }
+    for v in values {
+        println!("FERRISCE-VAL {} {:x}", v.name, (v.run)());
+    }
+    std::process::exit(failed as i32)
+}
+
 /// Return Err(line) from a test when the condition is false.
 #[macro_export]
 macro_rules! check {

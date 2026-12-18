@@ -5,7 +5,7 @@ build/
 /examples/*/target/
 /tests/*/target/
 /tests/*/build/
-/tests/device/host-values.txt
+/tests/*/host-values.txt
 /examples/*/build/
 __pycache__/
 rustc-ice-*.txt
