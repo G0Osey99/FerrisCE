@@ -35,7 +35,7 @@ impl Write for Buf {
 }
 
 pub const TESTS: &[Test] = ferrisce::tests![float_basics, float_format, float_parse];
-pub const VALUES: &[Value] = ferrisce::values![f32_random, f32_random_ops, f32_arith, f64_arith, float_convert, float_format_digest, float_parse_digest];
+pub const VALUES: &[Value] = ferrisce::values![f32_random, f32_random_ops, f32_targeted, f32_arith, f64_arith, float_convert, float_format_digest, float_parse_digest];
 
 /// NaN sign and payload are unspecified in Rust, so hash every NaN alike.
 fn bits32(x: f32) -> u64 {
@@ -188,8 +188,9 @@ fn float_parse_digest() -> u64 {
     h
 }
 
-const SPECIAL: [u32; 12] = [0, 0x8000_0000, 0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 1, 0x807f_ffff,
-                            0x0080_0000, 0x7f7f_ffff, 0x3f80_0000, 0x4b80_0000, 0x3eaa_aaab];
+const SPECIAL: [u32; 16] = [0, 0x8000_0000, 0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 1, 0x807f_ffff,
+                            0x0080_0000, 0x7f7f_ffff, 0x3f80_0000, 0x4b80_0000, 0x3eaa_aaab,
+                            0x0000_0003, 0x4f80_0000, 0xcf00_0000, 0x3f00_0000];
 
 /// Pseudo-random f32 bit patterns, about one in four from SPECIAL and the
 /// rest spread over every exponent, subnormals included.
@@ -231,6 +232,41 @@ fn f32_random_ops() -> u64 {
         h = mix(h, a as i64 as u64 ^ b as u8 as u64);
         h = mix(h, bits32(-a) ^ (bits32(a.to_bits() as i32 as f32) << 32));
         h = mix(h, bits32(b.to_bits() as f32) ^ bits32((a.to_bits() as i64 * 977) as f32) << 32);
+    }
+    h
+}
+
+/// Operand pairs aimed at the hard cases of rounding: nearby exponents,
+/// exact ties, cancellation, and results that underflow or overflow.
+fn f32_targeted() -> u64 {
+    let mut s = 0x9e37_79b9u32;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s
+    };
+    let mut h = 0;
+    for i in 0..1200u32 {
+        let (a, b) = match i % 4 {
+            0 => ((next() & 0x807f_ffff) | ((112 + next() % 32) << 23), (next() & 0x807f_ffff) | ((112 + next() % 32) << 23)),
+            1 => ((next() & 0x807f_ffff) | ((100 + next() % 56) << 23) | 1,
+                  ((next() & 0x8000_0000) | (0x3fc0_0000 + ((next() % 9) << 23))) - (4 << 23)),
+            2 => {
+                let a = (next() & 0x807f_ffff) | ((60 + next() % 140) << 23);
+                (a, (a ^ 0x8000_0000) ^ (next() >> (8 + next() % 24)))
+            }
+            _ => {
+                let ea = if next() & 1 == 0 { next() % 30 } else { 225 + next() % 31 };
+                let eb = if next() & 1 == 0 { next() % 30 } else { 100 + next() % 156 };
+                ((next() & 0x807f_ffff) | (ea << 23), (next() & 0x807f_ffff) | (eb << 23))
+            }
+        };
+        let (a, b) = (bb(f32::from_bits(a)), bb(f32::from_bits(b)));
+        for r in [a + b, a - b, a * b, a / b] {
+            h = mix(h, bits32(r));
+        }
+        h = mix(h, a as i32 as u64 ^ (a as u32 as u64) << 32);
     }
     h
 }

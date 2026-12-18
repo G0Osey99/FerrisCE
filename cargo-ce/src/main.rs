@@ -87,18 +87,37 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_arch, values("ez80
     Ok(())
 }
 
-/// A fingerprint of the compiler and sysroot. Cargo does not track the
-/// sysroot, so a changed core must change RUSTFLAGS to force a rebuild.
+/// A fingerprint of the compiler, sysroot, code generator, assembly runtime
+/// and code generation settings. Cargo tracks none of these, so a change
+/// must change RUSTFLAGS to force a rebuild and relink.
 fn toolchain_stamp() -> u64 {
-    [
+    let mut files: Vec<PathBuf> = [
         ".tools/rustc-ce/target/debug/rustc-main",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcore.rlib",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcompiler_builtins.rlib",
+        ".tools/llvm-ce/out/bin/llc",
+        ".tools/llvm-ce/out/bin/opt",
+        "compiler/ferrisce-ld",
     ]
     .iter()
-    .filter_map(|p| fs::metadata(sdk().join(p)).and_then(|m| m.modified()).ok())
-    .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
-    .fold(0u64, |h, d| h.wrapping_mul(1_000_003) ^ d.as_secs())
+    .map(|p| sdk().join(p))
+    .collect();
+    if let Ok(dir) = fs::read_dir(sdk().join("compiler/rt")) {
+        let mut rt: Vec<PathBuf> = dir.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        rt.sort();
+        files.extend(rt);
+    }
+    let mut h = files
+        .iter()
+        .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+        .fold(0u64, |h, d| h.wrapping_mul(1_000_003) ^ d.as_nanos() as u64);
+    for var in ["FERRISCE_FAST_F32", "FERRISCE_CODEGEN"] {
+        for b in env::var(var).unwrap_or_default().bytes().chain([0]) {
+            h = h.wrapping_mul(1_000_003) ^ b as u64;
+        }
+    }
+    h
 }
 
 /// Build the current package for eZ80 and return its ce/ output folder.

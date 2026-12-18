@@ -122,6 +122,10 @@ def main(argv):
         (project / "src").mkdir(parents=True)
         (tmp / "CEdev").symlink_to(CEDEV)
         codegen(tmp / "linked.bc", project / "src" / "rust.s", env)
+        # FerrisCE's assembly runtime (IEEE f32). Unused sections are
+        # discarded by the linker's --gc-sections.
+        for f in (SDK / "compiler" / "rt").glob("*.s"):
+            shutil.copy(f, project / "src" / f.name)
         csrc = manifest / "csrc"
         if csrc.is_dir():
             for f in csrc.iterdir():
