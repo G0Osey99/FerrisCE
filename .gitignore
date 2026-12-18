@@ -3,6 +3,7 @@ build/
 /target/
 *.rom
 /examples/*/target/
+/tests/*/target/
 __pycache__/
 rustc-ice-*.txt
 .claude-flow/

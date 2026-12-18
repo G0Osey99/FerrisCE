@@ -1,13 +1,19 @@
 #!/bin/bash
+# Build the eZ80 sysroot: core and compiler_builtins as rlibs whose objects are
+# LLVM bitcode (-Clinker-plugin-lto). compiler/ferrisce-ld links them later.
+# core.bc is kept for compiler/coverage.py.
 set -eu
 cd "$(dirname "$0")/.."
 dest=.tools/sysroot/lib/rustlib/ez80-none-elf/lib
-mkdir -p "$dest"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-flags=(--edition=2021 --target ez80-none-elf --crate-type lib -Cpanic=abort -Copt-level=z -Ccodegen-units=1 -Zalways-encode-mir -Awarnings)
-compiler/rustc-ce "${flags[@]}" --crate-name core .tools/rustc-ce/library/core/src/lib.rs \
-    --cfg 'feature="panic_immediate_abort"' --cfg 'feature="optimize_for_size"' \
-    --emit=metadata="$stage/libcore.rmeta",llvm-bc="$stage/core.bc"
-compiler/rustc-ce "${flags[@]}" --extern core="$stage/libcore.rmeta" --crate-name compiler_builtins compiler/builtins.rs --emit=metadata -o "$stage/libcompiler_builtins.rmeta"
-cp "$stage"/* "$dest/"
+flags=(--edition=2021 --target ez80-none-elf -Cpanic=abort -Copt-level=z -Ccodegen-units=1
+       -Clinker-plugin-lto -Cmetadata=ferrisce -Awarnings)
+features=(--cfg 'feature="panic_immediate_abort"' --cfg 'feature="optimize_for_size"')
+compiler/rustc-ce "${flags[@]}" "${features[@]}" --crate-type rlib --crate-name core \
+    .tools/rustc-ce/library/core/src/lib.rs --out-dir "$stage" --emit=link,llvm-bc="$stage/core.bc"
+compiler/rustc-ce "${flags[@]}" --crate-type rlib --crate-name compiler_builtins \
+    --extern core="$stage/libcore.rlib" compiler/builtins.rs --out-dir "$stage"
+rm -rf "$dest"
+mkdir -p "$dest"
+cp "$stage"/*.rlib "$stage/core.bc" "$dest/"

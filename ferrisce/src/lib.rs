@@ -1,5 +1,14 @@
 #![no_std]
 
+#[cfg(target_arch = "ez80")]
+pub mod console;
+#[cfg(target_arch = "ez80")]
+pub mod rt;
+pub mod testing;
+#[cfg(target_arch = "ez80")]
+#[path = "frame.rs"]
+pub mod frame;
+
 // All pointer ownership stays on the CE side. Only scalar values cross the ABI.
 extern "C" {
     fn ce_clear();

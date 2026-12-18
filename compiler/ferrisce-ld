@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Linker for ez80-none-elf.
+
+rustc runs this as the linker with -Clinker-plugin-lto, so every Rust object it
+passes (directly or inside an rlib) is LLVM bitcode. The bitcode is joined with
+ez80-link, lowered to eZ80 assembly by CEdev's clang and linked with the CEdev
+C runtime into a TI-84 Plus CE program. Rustc's -o file receives the .8xp.
+
+The program name comes from CE.name in CARGO_MANIFEST_DIR (or FERRISCE_NAME).
+C and assembly sources in the package's csrc/ directory are built alongside.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SDK = Path(__file__).resolve().parents[1]
+CEDEV = SDK / ".tools" / "CEdev"
+BITCODE = b"BC\xc0\xde"
+
+
+def ar_members(data):
+    """Yield (name, bytes) for GNU and BSD ar archives."""
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("not an archive")
+    pos, names = 8, b""
+    while pos + 60 <= len(data):
+        header = data[pos:pos + 60]
+        name = header[:16].decode().rstrip()
+        size = int(header[48:58].decode().strip())
+        body = data[pos + 60:pos + 60 + size]
+        pos += 60 + size + (size & 1)
+        if name == "//":
+            names = body
+            continue
+        if name in ("/", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED"):
+            continue
+        if name.startswith("#1/"):
+            n = int(name[3:])
+            name, body = body[:n].rstrip(b"\0").decode(), body[n:]
+        elif name.startswith("/") and name[1:].isdigit():
+            start = int(name[1:])
+            name = names[start:names.index(b"/\n", start)].decode()
+        yield name.rstrip("/"), body
+
+
+def arguments(argv):
+    for arg in argv:
+        if arg.startswith("@") and Path(arg[1:]).is_file():
+            yield from Path(arg[1:]).read_text().split("\n")
+        else:
+            yield arg
+
+
+def main(argv):
+    args = [a for a in arguments(argv) if a]
+    out = Path(args[args.index("-o") + 1])
+    root, deps = [], []
+    for arg in args:
+        path = Path(arg)
+        if path.suffix in (".rlib", ".a") and path.is_file():
+            for member, body in ar_members(path.read_bytes()):
+                if body.startswith(BITCODE):
+                    deps.append((f"{path.stem}-{member}", body))
+        elif path.suffix in (".o", ".bc") and path.is_file():
+            body = path.read_bytes()
+            if not body.startswith(BITCODE):
+                sys.exit(f"ferrisce-ld: {path} is not LLVM bitcode; build with -Clinker-plugin-lto")
+            root.append((path.name, body))
+    if not root:
+        sys.exit("ferrisce-ld: no Rust bitcode objects in the link line")
+    manifest = Path(os.environ.get("CARGO_MANIFEST_DIR", "."))
+    name = os.environ.get("FERRISCE_NAME") or (manifest / "CE.name").read_text().strip()
+    env = dict(os.environ, PATH=f"{CEDEV}/bin:{CEDEV}/binutils/bin:{os.environ['PATH']}")
+    with tempfile.TemporaryDirectory(prefix="ferrisce-ld.") as tmp:
+        tmp = Path(tmp)
+        files = []
+        for i, (label, body) in enumerate(root + deps):
+            f = tmp / f"{i:03}.bc"
+            f.write_bytes(body)
+            files.append(f)
+        # The crate's own objects and compiler_builtins (whose libcalls appear
+        # only during code generation) are linked whole. Other dependencies,
+        # which rustc lists before their own dependencies, contribute only
+        # referenced symbols. llvm-link's --only-needed applies to every file
+        # after the first, hence two steps.
+        whole = files[:len(root)]
+        needed = []
+        for (label, _), f in zip(deps, files[len(root):]):
+            (whole if label.startswith("libcompiler_builtins") else needed).append(f)
+        subprocess.run(["ez80-link", *whole, "-o", tmp / "base.bc"], check=True, env=env)
+        cmd = ["ez80-link", tmp / "base.bc"]
+        if needed:
+            cmd += ["--only-needed", "--internalize", *needed]
+        subprocess.run(cmd + ["-o", tmp / "linked.bc"], check=True, env=env)
+        shutil.copy(tmp / "linked.bc", out.with_name(out.name + ".bc"))
+        project = tmp / "ce"
+        (project / "src").mkdir(parents=True)
+        (tmp / "CEdev").symlink_to(CEDEV)
+        subprocess.run(["ez80-clang", "-Oz", "-fno-addrsig", "-mllvm", "-z80-gas-style", "-S",
+                        tmp / "linked.bc", "-o", project / "src" / "rust.s"], check=True, env=env)
+        csrc = manifest / "csrc"
+        if csrc.is_dir():
+            for f in csrc.iterdir():
+                if f.suffix in (".c", ".h", ".s", ".asm"):
+                    shutil.copy(f, project / "src" / f.name)
+        # CEdev's makefile always runs its C LTO step, which needs one C input.
+        stub = project / "src" / "ferrisce_stub.c"
+        if not any(p.suffix == ".c" for p in (project / "src").iterdir()):
+            stub.write_text("/* Rust code is in rust.s. */\ntypedef int ferrisce_empty_unit;\n")
+        shutil.copy(SDK / "ce.mk", tmp / "ce.mk")
+        build = subprocess.run(["make", "-C", project, "-B", "-f", "../ce.mk", f"NAME={name}"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        out.with_name(out.name + ".log").write_text(build.stdout)
+        if build.returncode:
+            sys.exit("ferrisce-ld: CEdev link failed\n" + build.stdout)
+        # Calculator files also go to <profile>/ce/, the stable location
+        # cargo-ce and tools/device.py use. Programs over 64 KiB become a
+        # loader NAME.8xp plus AppVars NAME.8xp.N.8xv.
+        ce = out.parent.parent / "ce"
+        ce.mkdir(exist_ok=True)
+        for old in ce.glob(f"{name}.*"):
+            old.unlink()
+        for f in (project / "bin").iterdir():
+            if f.suffix in (".8xp", ".8xv", ".map"):
+                shutil.copy(f, ce / f.name)
+        shutil.copy(project / "src" / "rust.s", ce / f"{name}.s")
+        shutil.copy(tmp / "linked.bc", ce / f"{name}.bc")
+        shutil.copy(project / "src" / "rust.s", out.with_name(out.name + ".s"))
+        shutil.copy(project / "bin" / f"{name}.map", out.with_name(out.name + ".map"))
+        shutil.copy(project / "bin" / f"{name}.8xp", out)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

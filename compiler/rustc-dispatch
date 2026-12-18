@@ -1,0 +1,13 @@
+#!/bin/bash
+# RUSTC for Cargo: eZ80 work goes to the forked compiler, host work (Cargo's
+# host probe, build scripts) to the pinned stock rustc. Proc-macro crates are
+# not supported because the two compilers do not share metadata.
+here="$(cd "$(dirname "$0")" && pwd)"
+prev=
+for arg in "$@"; do
+    if [[ "$arg" == --target=ez80-none-elf || ( "$prev" == --target && "$arg" == ez80-none-elf ) || "$arg" == -vV ]]; then
+        exec "$here/rustc-ce" "$@"
+    fi
+    prev=$arg
+done
+exec "$here/../.tools/rust/bin/rustc" "$@"

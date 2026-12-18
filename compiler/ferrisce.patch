@@ -141,7 +141,7 @@ index dbf5298..1cb6bc2 100644
                  Uint(U64) => "llvm.umul.with.overflow.i64",
                  Uint(U128) => "llvm.umul.with.overflow.i128",
 diff --git a/compiler/rustc_codegen_llvm/src/context.rs b/compiler/rustc_codegen_llvm/src/context.rs
-index c836dd5..fac036f 100644
+index c836dd5..efbc12d 100644
 --- a/compiler/rustc_codegen_llvm/src/context.rs
 +++ b/compiler/rustc_codegen_llvm/src/context.rs
 @@ -805,22 +805,26 @@ impl<'ll> CodegenCx<'ll, '_> {
@@ -293,11 +293,39 @@ index c836dd5..fac036f 100644
          ifn!("llvm.is.constant.i32", fn(t_i32) -> i1);
          ifn!("llvm.is.constant.i64", fn(t_i64) -> i1);
          ifn!("llvm.is.constant.i128", fn(t_i128) -> i1);
+@@ -1079,6 +1100,8 @@ impl<'ll> CodegenCx<'ll, '_> {
+         // and we use it to implement intrinsics like `raw_eq` and `compare_bytes`
+         match self.sess().target.arch.as_ref() {
+             "avr" | "msp430" => ifn!("memcmp", fn(ptr, ptr, t_isize) -> t_i16),
++            // C int is 24 bits on the eZ80.
++            "ez80" => ifn!("memcmp", fn(ptr, ptr, t_isize) -> t_isize),
+             _ => ifn!("memcmp", fn(ptr, ptr, t_isize) -> t_i32),
+         }
+ 
 diff --git a/compiler/rustc_codegen_llvm/src/intrinsic.rs b/compiler/rustc_codegen_llvm/src/intrinsic.rs
-index bfe623e..e2edb12 100644
+index bfe623e..d0af0fb 100644
 --- a/compiler/rustc_codegen_llvm/src/intrinsic.rs
 +++ b/compiler/rustc_codegen_llvm/src/intrinsic.rs
-@@ -1589,13 +1589,13 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+@@ -448,7 +448,9 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
+                         // so we re-use that same threshold here.
+                         layout.size() <= self.data_layout().pointer_size * 2
+                     }
+-                };
++                } && (self.cx.sess().target.arch != "ez80"
++                    // CE LLVM only legalizes these integer widths.
++                    || matches!(layout.size().bytes(), 1 | 2 | 3 | 4 | 6 | 8));
+ 
+                 let a = args[0].immediate();
+                 let b = args[1].immediate();
+@@ -464,6 +466,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
+                     let cmp = self.call_intrinsic("memcmp", &[a, b, n]);
+                     match self.cx.sess().target.arch.as_ref() {
+                         "avr" | "msp430" => self.icmp(IntPredicate::IntEQ, cmp, self.const_i16(0)),
++                        "ez80" => self.icmp(IntPredicate::IntEQ, cmp, self.const_usize(0)),
+                         _ => self.icmp(IntPredicate::IntEQ, cmp, self.const_i32(0)),
+                     }
+                 }
+@@ -1589,13 +1592,13 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
                  "v{}i{}",
                  vec_len,
                  // Normalize to prevent crash if v: IntTy::Isize
@@ -313,7 +341,7 @@ index bfe623e..e2edb12 100644
              ),
              ty::Float(v) => format!("v{}f{}", vec_len, v.bit_width()),
              ty::RawPtr(_, _) => format!("v{}p0", vec_len),
-@@ -2302,11 +2302,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+@@ -2302,11 +2305,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
              // disallowed before here, so this unwrap is safe.
              ty::Int(i) => (
                  Style::Int(Signed),
@@ -327,7 +355,7 @@ index bfe623e..e2edb12 100644
              ),
              ty::Float(f) => (Style::Float, f.bit_width()),
              _ => (Style::Unsupported, 0),
-@@ -2314,11 +2314,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+@@ -2314,11 +2317,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
          let (out_style, out_width) = match out_elem.kind() {
              ty::Int(i) => (
                  Style::Int(Signed),
@@ -552,20 +580,82 @@ index 06f01ae..89bed54 100644
              rustc_abi::Integer::I32 => IntegerLength::I32,
              rustc_abi::Integer::I64 => IntegerLength::I64,
              rustc_abi::Integer::I128 => IntegerLength::I128,
+diff --git a/compiler/rustc_target/src/abi/call/ez80.rs b/compiler/rustc_target/src/abi/call/ez80.rs
+new file mode 100644
+index 0000000..edac334
+--- /dev/null
++++ b/compiler/rustc_target/src/abi/call/ez80.rs
+@@ -0,0 +1,48 @@
++// eZ80 ADL C ABI, matching the CE-Programming clang Z80ABIInfo.
++//
++// That ABI is clang's DefaultABIInfo with integer extension removed:
++// scalars are passed and returned directly with no zeroext/signext, and
++// every record (struct, union or array wrapper) is returned through a hidden
++// sret pointer and passed byval on the stack, whatever its size.
++
++use crate::abi::call::{ArgAbi, FnAbi};
++use crate::abi::{FieldsShape, TyAbiInterface, Variants};
++
++/// Does clang see this layout as a record rather than a scalar?
++fn is_record<'a, Ty, C>(arg: &ArgAbi<'a, Ty>) -> bool
++where
++    Ty: TyAbiInterface<'a, C> + Copy,
++{
++    let layout = arg.layout;
++    if layout.is_aggregate() {
++        return true;
++    }
++    if layout.is_transparent() {
++        return false;
++    }
++    // A struct with one scalar field still has Abi::Scalar in Rust.
++    match &layout.fields {
++        FieldsShape::Primitive => false,
++        FieldsShape::Union(_) | FieldsShape::Array { .. } => true,
++        FieldsShape::Arbitrary { offsets, .. } => {
++            !offsets.is_empty() && matches!(layout.variants, Variants::Single { .. })
++        }
++    }
++}
++
++pub(crate) fn compute_abi_info<'a, Ty, C>(_cx: &C, fn_abi: &mut FnAbi<'a, Ty>)
++where
++    Ty: TyAbiInterface<'a, C> + Copy,
++{
++    if !fn_abi.ret.is_ignore() && is_record(&fn_abi.ret) {
++        fn_abi.ret.make_indirect();
++    }
++    for arg in fn_abi.args.iter_mut() {
++        if arg.is_ignore() || !arg.layout.is_sized() {
++            continue;
++        }
++        if is_record(arg) {
++            arg.pass_by_stack_offset(None);
++        }
++    }
++}
 diff --git a/compiler/rustc_target/src/abi/call/mod.rs b/compiler/rustc_target/src/abi/call/mod.rs
-index 352861c..80d9a1e 100644
+index 352861c..1653593 100644
 --- a/compiler/rustc_target/src/abi/call/mod.rs
 +++ b/compiler/rustc_target/src/abi/call/mod.rs
-@@ -929,6 +929,7 @@ impl<'a, Ty> FnAbi<'a, Ty> {
+@@ -13,6 +13,7 @@ mod arm;
+ mod avr;
+ mod bpf;
+ mod csky;
++mod ez80;
+ mod hexagon;
+ mod loongarch;
+ mod m68k;
+@@ -929,6 +930,7 @@ impl<'a, Ty> FnAbi<'a, Ty> {
              "powerpc" => powerpc::compute_abi_info(cx, self),
              "powerpc64" => powerpc64::compute_abi_info(cx, self),
              "s390x" => s390x::compute_abi_info(cx, self),
-+            "ez80" => {},
++            "ez80" => ez80::compute_abi_info(cx, self),
              "msp430" => msp430::compute_abi_info(self),
              "sparc" => sparc::compute_abi_info(cx, self),
              "sparc64" => sparc64::compute_abi_info(cx, self),
 diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
-index 82e11a3..c897dbb 100644
+index 82e11a3..f51f9eb 100644
 --- a/compiler/rustc_target/src/spec/mod.rs
 +++ b/compiler/rustc_target/src/spec/mod.rs
 @@ -1820,6 +1820,7 @@ supported_targets! {
@@ -576,6 +666,20 @@ index 82e11a3..c897dbb 100644
      ("msp430-none-elf", msp430_none_elf),
  
      ("aarch64-unknown-hermit", aarch64_unknown_hermit),
+@@ -2039,6 +2040,13 @@ impl Target {
+     pub fn parse_data_layout(&self) -> Result<TargetDataLayout, TargetDataLayoutErrors<'_>> {
+         let mut dl = TargetDataLayout::parse_from_llvm_datalayout_string(&self.data_layout)?;
+ 
++        // CE clang keeps the default 16-bit ShortAlign, so C structs place
++        // short fields on even offsets although LLVM's layout says i16:8.
++        // Match it so repr(C) agrees with CEdev headers and libraries.
++        if self.arch == "ez80" {
++            dl.i16_align = crate::abi::AbiAndPrefAlign::new(crate::abi::Align::from_bytes(2).unwrap());
++        }
++
+         // Perform consistency checks against the Target information.
+         if dl.endian != self.endian {
+             return Err(TargetDataLayoutErrors::InconsistentTargetArchitecture {
 diff --git a/compiler/rustc_target/src/spec/targets/ez80_none_elf.rs b/compiler/rustc_target/src/spec/targets/ez80_none_elf.rs
 new file mode 100644
 index 0000000..6600649
@@ -628,6 +732,28 @@ index 17eddbf..579645a 100644
 +                    let width = nty.bit_width().unwrap_or(pointer_size.bits()) / 8;
                      Ok(Self::number(width as _))
                  }
+ 
+diff --git a/compiler/rustc_ty_utils/src/abi.rs b/compiler/rustc_ty_utils/src/abi.rs
+index deda16b..569a5b4 100644
+--- a/compiler/rustc_ty_utils/src/abi.rs
++++ b/compiler/rustc_ty_utils/src/abi.rs
+@@ -728,6 +728,17 @@ fn fn_abi_adjust_for_abi<'tcx>(
+                 };
+             }
+ 
++            // CE LLVM's GlobalISel cannot lower calls that return a first-class
++            // aggregate such as { i1, i24 }. Return scalar pairs through memory.
++            if tcx.sess.target.arch == "ez80"
++                && arg_idx.is_none()
++                && abi != SpecAbi::RustIntrinsic
++                && matches!(arg.layout.abi, Abi::ScalarPair(..))
++            {
++                arg.make_indirect();
++                return;
++            }
++
+             match arg.layout.abi {
+                 Abi::Aggregate { .. } => {}
  
 diff --git a/compiler/rustc_type_ir/src/ty_kind.rs b/compiler/rustc_type_ir/src/ty_kind.rs
 index b7f6ef4..db770fc 100644
@@ -701,10 +827,30 @@ index 0246d06..a95acda 100644
 +    rev!(impl_try_from_both_bounded, isize => i32, i64, i128);
 +}
 diff --git a/library/core/src/ffi/mod.rs b/library/core/src/ffi/mod.rs
-index dc107c5..26b99ce 100644
+index dc107c5..502996c 100644
 --- a/library/core/src/ffi/mod.rs
 +++ b/library/core/src/ffi/mod.rs
-@@ -158,6 +158,9 @@ mod c_int_definition {
+@@ -66,7 +66,18 @@ type_alias! { "c_longlong.md", c_longlong = i64; }
+ type_alias! { "c_ulonglong.md", c_ulonglong = u64; }
+ 
+ type_alias! { "c_float.md", c_float = f32; }
+-type_alias! { "c_double.md", c_double = f64; }
++type_alias! { "c_double.md", c_double = c_double_definition::c_double; #[doc(cfg(all()))] }
++
++mod c_double_definition {
++    cfg_if! {
++        // CEdev's double is a 32-bit IEEE float.
++        if #[cfg(target_arch = "ez80")] {
++            pub type c_double = f32;
++        } else {
++            pub type c_double = f64;
++        }
++    }
++}
+ 
+ /// Equivalent to C's `size_t` type, from `stddef.h` (or `cstddef` for C++).
+ ///
+@@ -158,6 +169,9 @@ mod c_int_definition {
          if #[cfg(any(target_arch = "avr", target_arch = "msp430"))] {
              pub type c_int = i16;
              pub type c_uint = u16;
@@ -1048,3 +1194,34 @@ index 8f8050f..86c2e9d 100644
      let align_offset = s.as_ptr().align_offset(USIZE_SIZE);
  
      // If we wouldn't gain anything from the word-at-a-time implementation, fall
+diff --git a/library/core/src/slice/memchr.rs b/library/core/src/slice/memchr.rs
+index be19c3d..de4bdac 100644
+--- a/library/core/src/slice/memchr.rs
++++ b/library/core/src/slice/memchr.rs
+@@ -26,7 +26,7 @@ const fn contains_zero_byte(x: usize) -> bool {
+ #[rustc_const_stable(feature = "const_memchr", since = "1.65.0")]
+ pub const fn memchr(x: u8, text: &[u8]) -> Option<usize> {
+     // Fast path for small slices.
+-    if text.len() < 2 * USIZE_BYTES {
++    if !USIZE_BYTES.is_power_of_two() || text.len() < 2 * USIZE_BYTES {
+         return memchr_naive(x, text);
+     }
+ 
+diff --git a/library/core/src/str/validations.rs b/library/core/src/str/validations.rs
+index cca8ff7..9bd8b03 100644
+--- a/library/core/src/str/validations.rs
++++ b/library/core/src/str/validations.rs
+@@ -130,7 +130,12 @@ pub(super) const fn run_utf8_validation(v: &[u8]) -> Result<(), Utf8Error> {
+     let usize_bytes = mem::size_of::<usize>();
+     let ascii_block_size = 2 * usize_bytes;
+     let blocks_end = if len >= ascii_block_size { len - ascii_block_size + 1 } else { 0 };
+-    let align = v.as_ptr().align_offset(usize_bytes);
++    // A three-byte word is not a valid alignment. Use the scalar loop.
++    let align = if usize_bytes.is_power_of_two() {
++        v.as_ptr().align_offset(usize_bytes)
++    } else {
++        usize::MAX
++    };
+ 
+     while index < len {
+         let old_offset = index;
