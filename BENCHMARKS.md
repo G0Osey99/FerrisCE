@@ -53,8 +53,8 @@ including the runtime helpers LTO keeps).
 | New project (`cargo ce new`) | 23,741 | 2,997 |
 | FLIGHT | 24,043 | 3,539 |
 | DEVTEST | 110,126 | 91,229 |
-| DEVFLOAT | 131,136 | 116,753 |
-| DEVWIDE | 100,685 | 96,739 |
+| DEVFLOAT | 131,136 | 116,751 |
+| DEVWIDE | 100,685 | 96,741 |
 
 Splitting i128 into 64-bit halves instead of 24-bit pieces shrank a probe of
 21 u128 operations to 46 KB; a 16-operation version had been 141 KB.

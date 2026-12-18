@@ -1,7 +1,22 @@
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp
---- a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-12-18 01:08:36
-+++ b/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-12-18 02:07:13
-@@ -716,8 +716,14 @@
+--- a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp	2026-12-18 02:26:58
+@@ -69,9 +69,12 @@
+   void assignValueToAddress(Register ValVReg, Register Addr, LLT MemTy,
+                             const MachinePointerInfo &MPO,
+                             const CCValAssign &VA) override {
++    // A narrow value in a wider stack slot only writes its own bytes.
++    uint64_t ValBytes =
++        (MIRBuilder.getMRI()->getType(ValVReg).getSizeInBits() + 7) / 8;
++    uint64_t Size = std::min<uint64_t>(VA.getLocVT().getStoreSize(), ValBytes);
+     auto MMO = MIRBuilder.getMF().getMachineMemOperand(
+-        MPO, MachineMemOperand::MOStore, VA.getLocVT().getStoreSize(),
+-        Align());
++        MPO, MachineMemOperand::MOStore, Size, Align());
+     MIRBuilder.buildStore(ValVReg, Addr, *MMO);
+   }
+ 
+@@ -716,8 +719,14 @@
      splitToValueTypes(Info.OrigRet, InArgs, DL, Info.CallConv);
    }
  
@@ -19,8 +34,8 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/G
    // We must emit a tail call if we have musttail.
    if (Info.IsMustTailCall && !CanTailCallOpt) {
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp
---- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 01:08:36
-+++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 02:07:13
+--- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 02:26:58
 @@ -2219,6 +2219,24 @@
    Register InsertReg = I.getOperand(2).getReg();
    const TargetRegisterClass *InsertRC = getRegClass(InsertReg, MRI);
@@ -77,8 +92,8 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Targe
      }
      I.eraseFromParent();
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp
---- a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 01:08:36
-+++ b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 02:07:13
+--- a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 02:26:58
 @@ -29,6 +29,64 @@
  using namespace LegalizeActions;
  using namespace MIPatternMatch;
@@ -378,8 +393,8 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/
    if (Opc == G_UMULO) {
      MIRBuilder.buildMul(MulReg, LHSReg, RHSReg);
 diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISelLowering.cpp
---- a/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 01:08:36
-+++ b/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 02:07:13
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 02:26:58
 @@ -19,6 +19,11 @@
  #include "llvm/Support/KnownBits.h"
  using namespace llvm;
@@ -454,9 +469,30 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISel
    setLibcall(RTLIB::NEG_F64,          "_dneg",       CallingConv::Z80_LibCall   );
    setLibcall(RTLIB::CMP_F64,          "_dcmp",       CallingConv::Z80_LibCall_F );
    setLibcall(RTLIB::FPEXT_F32_F64,    "_ftod",       CallingConv::Z80_LibCall   );
+@@ -485,6 +517,10 @@
+   MachineBasicBlock *copy1MBB = F->CreateMachineBasicBlock(LLVM_BB);
+   F->insert(I, copy0MBB);
+   F->insert(I, copy1MBB);
++  // The select may sit between a call's argument pushes and the call.
++  unsigned CallFrameSize = TII->getCallFrameSizeAt(MI);
++  copy0MBB->setCallFrameSize(CallFrameSize);
++  copy1MBB->setCallFrameSize(CallFrameSize);
+ 
+   if (MI.getOpcode() != Z80::SetCC)
+     (void)sinkSelectTrueArmComputation(MI, BB, copy0MBB, FalseReg, TrueReg,
+@@ -574,6 +610,9 @@
+   MachineBasicBlock *LDIR_BB = F->CreateMachineBasicBlock(LLVM_BB);
+   MachineBasicBlock *LDDR_BB = F->CreateMachineBasicBlock(LLVM_BB);
+   MachineBasicBlock *NextBB = F->CreateMachineBasicBlock(LLVM_BB);
++  unsigned CallFrameSize = TII->getCallFrameSizeAt(MI);
++  for (MachineBasicBlock *NewBB : {LDIR_BB, LDDR_BB, NextBB})
++    NewBB->setCallFrameSize(CallFrameSize);
+   for (auto *MBB : {LDIR_BB, LDDR_BB}) {
+     F->insert(I, MBB);
+     for (auto LiveIn : PhysRegs)
 diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLowering.h
---- a/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 01:08:37
-+++ b/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 02:07:14
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 02:26:58
 @@ -17,7 +17,14 @@
  
  #include "llvm/CodeGen/TargetLowering.h"
@@ -473,9 +509,17 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLo
  class Z80TargetMachine;
  
 diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrInfo.cpp
---- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-12-18 02:07:12
-+++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-12-18 02:07:14
-@@ -38,6 +38,10 @@
+--- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-12-18 02:26:58
+@@ -16,6 +16,7 @@
+ #include "Z80.h"
+ #include "Z80Subtarget.h"
+ #include "llvm/ADT/Sequence.h"
++#include "llvm/CodeGen/LivePhysRegs.h"
+ #include "llvm/CodeGen/MachineFrameInfo.h"
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
+@@ -38,6 +39,10 @@
      "z80-trace-frame-indices", cl::Hidden, cl::init(false),
      cl::desc("Emit per-frame-index rewrite trace lines for Z80 analysis"));
  
@@ -486,7 +530,48 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  // Pin the vtable to this file.
  void Z80InstrInfo::anchor() {}
  
-@@ -1248,6 +1252,10 @@
+@@ -93,6 +98,23 @@
+   return MI;
+ }
+ 
++bool Z80InstrInfo::isRegNeededAt(const MachineBasicBlock &MBB,
++                                 MachineBasicBlock::const_iterator Pos,
++                                 MCRegister Reg) const {
++  LivePhysRegs Live(RI);
++  Live.addLiveOuts(MBB);
++  for (auto I = MBB.end(); I != Pos;) {
++    --I;
++    if (!I->isDebugInstr())
++      Live.stepBackward(*I);
++  }
++  for (MCRegAliasIterator AI(Reg, &RI, /*IncludeSelf=*/true); AI.isValid();
++       ++AI)
++    if (Live.contains(*AI))
++      return true;
++  return false;
++}
++
+ static bool isIndex(const MachineOperand &MO, const MCRegisterInfo &RI) {
+   if (MO.isFI())
+     return true;
+@@ -669,9 +691,13 @@
+     } else if (DstReg == Z80::UDE || DstReg == Z80::DE) {
+       ExReg = DstReg;
+       DstReg = Is24Bit ? Z80::UHL : Z80::HL;
+-      BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::EX24DE : Z80::EX16DE))
+-          .addReg(ExReg, RegState::ImplicitDefine)
+-          .addReg(DstReg, RegState::ImplicitKill);
++      // Saves HL in DE; DE's old value is overwritten.
++      MachineInstr &Ex =
++          *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::EX24DE : Z80::EX16DE));
++      bool HLNeeded = isRegNeededAt(MBB, MI, DstReg);
++      for (MachineOperand &MO : Ex.implicit_operands())
++        if (MO.isReg() && MO.isUse())
++          MO.setIsUndef(MO.getReg() == ExReg || !HLNeeded);
+     }
+     BuildMI(MBB, MI, DL, get(Subtarget.is24Bit() ? Z80::LD24ri : Z80::LD16ri),
+             DstReg).addImm(PopReg ? Is24Bit ? 3 : 2 : 0);
+@@ -1248,6 +1274,10 @@
    auto isFlagLiveForward = [&]() -> bool {
      if (RS && RS->isRegUsed(Z80::F))
        return true;
@@ -497,7 +582,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  
      MachineBasicBlock::iterator ScanStart = II;
      ++ScanStart;
-@@ -1323,6 +1331,26 @@
+@@ -1323,6 +1353,26 @@
      return false;
    };
  
@@ -524,7 +609,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  	  auto selectUnusedNoOverlap = [&](const TargetRegisterClass *RC,
  	                                   Register Exclude0,
  	                                   Register Exclude1,
-@@ -1336,6 +1364,8 @@
+@@ -1336,6 +1386,8 @@
  	        continue;
  	      if (regOverlapsMI(Reg))
  	        continue;
@@ -533,7 +618,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  	      return Reg;
  	    }
  	    return Register();
-@@ -1403,7 +1433,9 @@
+@@ -1403,7 +1455,9 @@
      copyRegister(MBB, II, DL, Op0Reg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -544,7 +629,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), Op0Reg)
          .addReg(Op0Reg).addReg(OffsetReg, RegState::Kill)
          ->addRegisterDead(Z80::F, &TRI);
-@@ -1505,7 +1537,9 @@
+@@ -1505,7 +1559,9 @@
      copyRegister(MBB, II, DL, ScratchReg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -555,3 +640,227 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      Register TempReg = createIfVirtual(ScratchReg, MRI);
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), TempReg)
          .addReg(ScratchReg).addReg(OffsetReg, RegState::Kill)
+@@ -1871,26 +1927,37 @@
+     Register Src1 = MI.getOperand(1).getReg();
+     Register Src2 = MI.getOperand(2).getReg();
+ 
+-    // 1. Copy Src1 to Accumulator (if not already there)
++    // 1. Copy Src1 to Accumulator (if not already there). Src1 is only
++    // killed if the pseudo killed it and the ALU op does not read it too.
+     if (Src1 != Z80::A)
+-      copyPhysReg(MBB, MI, DL, Z80::A, Src1, true);
++      copyPhysReg(MBB, MI, DL, Z80::A, Src1,
++                  MI.getOperand(1).isKill() && !RI.regsOverlap(Src1, Src2));
+ 
+     // 2. Execute ALU Instruction (implicitly uses A, defines A and F)
+     BuildMI(MBB, MI, DL, get(RealOpc)).addReg(Src2);
+ 
+-    // 3. Copy Accumulator to Dst (if Dst is not A)
++    // 3. Copy Accumulator to Dst (if Dst is not A). Later code may read the
++    // result from A directly (see Z80MachineLateOptimization's A mirroring).
+     if (DstReg != Z80::A)
+-      copyPhysReg(MBB, MI, DL, DstReg, Z80::A, true);
++      copyPhysReg(MBB, MI, DL, DstReg, Z80::A,
++                  !isRegNeededAt(MBB, Next, Z80::A));
+ 
+     MI.eraseFromParent();
+     return true;
+   }
+ 
+-  case Z80::RCF:
++  case Z80::RCF: {
++    // "or a, a" only clears carry; A keeps its value. Its reads of A are
++    // undef unless A holds a live value here.
++    bool ADead = !isRegNeededAt(MBB, MI, Z80::A);
+     MI.setDesc(get(Z80::OR8ar));
+-    MIB.addReg(Z80::A, RegState::Undef)
++    MIB.addReg(Z80::A, getUndefRegState(ADead))
+         .addReg(Z80::A, RegState::ImplicitDefine);
++    for (MachineOperand &MO : MI.implicit_operands())
++      if (MO.isReg() && MO.isUse() && MO.getReg() == Z80::A)
++        MO.setIsUndef(ADead);
+     break;
++  }
+   case Z80::LD8r0:
+     if (MI.getOperand(0).getReg() == Z80::A) {
+       MI.setDesc(get(Z80::XOR8ar));
+@@ -1937,9 +2004,16 @@
+   }
+   case Z80::Sub16ao:
+   case Z80::Sub24ao:
+-    // directly emit OR A, A to clear carry flag
+-    BuildMI(MBB, MI, DL, get(Z80::OR8ar)).addReg(Z80::A, RegState::Undef)
+-        .addReg(Z80::A, RegState::ImplicitDefine);
++    // directly emit OR A, A to clear carry flag. A keeps its value, so its
++    // reads are undef unless A is needed afterwards.
++    {
++      bool ADead = !isRegNeededAt(MBB, MI, Z80::A);
++      MachineInstr &Or = *BuildMI(MBB, MI, DL, get(Z80::OR8ar))
++                              .addReg(Z80::A, getUndefRegState(ADead));
++      for (MachineOperand &MO : Or.implicit_operands())
++        if (MO.isReg() && MO.isUse() && MO.getReg() == Z80::A)
++          MO.setIsUndef(ADead);
++    }
+ 
+     MI.setDesc(get(Opc == Z80::Cmp24ao || Opc == Z80::Sub24ao ? Z80::SBC24ao
+                                                               : Z80::SBC16ao));
+@@ -1972,9 +2046,11 @@
+       // this sequence preserves incoming carry:
+       //   sbc hl,hl ; HL = -CF
+       //   adc hl,src; HL = src
+-      BuildMI(MBB, MI, DL, get(SbcAaOpc))
+-          .addReg(HLReg, RegState::Implicit | RegState::Undef)
+-          .addReg(Z80::F, RegState::Implicit);
++      // The result does not depend on HL or the incoming carry.
++      MachineInstr &Sbc = *BuildMI(MBB, MI, DL, get(SbcAaOpc));
++      for (MachineOperand &MO : Sbc.implicit_operands())
++        if (MO.isReg() && MO.isUse())
++          MO.setIsUndef();
+       BuildMI(MBB, MI, DL, get(AdcOpc))
+           .addReg(SrcReg)
+           .addReg(HLReg, RegState::Implicit)
+@@ -2001,10 +2077,12 @@
+   case Z80::LD8rp: {
+     MachineOperand &DstOp = MI.getOperand(0);
+     if (Z80::I8RegClass.contains(DstOp.getReg())) {
+-      // Preserve AF across the temporary use of A. Marking this PUSH use as
+-      // undef can make A appear dead and allow incorrect copy deletions.
++      // Preserve AF across the temporary use of A. The PUSH reads AF only if
++      // A or F is needed afterwards.
+       applySPAdjust(
+-          *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::PUSH24AF : Z80::PUSH16AF)));
++          *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::PUSH24AF : Z80::PUSH16AF)))
++          .findRegisterUseOperand(Z80::AF, nullptr)
++          ->setIsUndef(!isRegNeededAt(MBB, Next, Z80::AF));
+       copyPhysReg(MBB, Next, DL, DstOp.getReg(), Z80::A, true);
+       DstOp.setReg(Z80::A);
+       applySPAdjust(
+@@ -2093,7 +2171,9 @@
+     MachineOperand &SrcOp = MI.getOperand(MI.getNumExplicitOperands() - 1);
+     if (Z80::I8RegClass.contains(SrcOp.getReg())) {
+       applySPAdjust(
+-          *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::PUSH24AF : Z80::PUSH16AF)));
++          *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::PUSH24AF : Z80::PUSH16AF)))
++          .findRegisterUseOperand(Z80::AF, nullptr)
++          ->setIsUndef(!isRegNeededAt(MBB, Next, Z80::AF));
+       copyPhysReg(MBB, MI, DL, Z80::A, SrcOp.getReg(), SrcOp.isKill());
+       SrcOp.setReg(Z80::A);
+       SrcOp.setIsKill();
+@@ -2136,12 +2216,17 @@
+     if (Index) {
+       MCRegister OrigSuperReg =
+           TRI.getMatchingSuperReg(OrigReg, Z80::sub_short, &Z80::R24RegClass);
+-      // Save scratch register or prepare to set scratch register
++      // Save scratch register or prepare to set scratch register. A dead
++      // scratch register is saved and restored anyway, as an undef read.
++      bool SaveScratch = UseLEA || Reg == Z80::DE;
++      bool ScratchUndef =
++          SaveScratch && !isRegNeededAt(MBB, Next, ScratchReg);
+       applySPAdjust(
+           *BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::PUSH24r : Z80::PUSH16r))
+-               .addReg(UseLEA || Reg == Z80::DE ? ScratchReg
+-                       : Is24Bit                ? OrigSuperReg
+-                                                : OrigReg));
++               .addReg(SaveScratch ? ScratchReg
++                       : Is24Bit   ? OrigSuperReg
++                                   : OrigReg,
++                       getUndefRegState(ScratchUndef)));
+       if (UseLEA)
+         // Set scratch register
+         BuildMI(MBB, MI, DL, get(Z80::LEA24ro), ScratchReg)
+@@ -2149,7 +2234,9 @@
+       else if (Reg == Z80::HL)
+         // Save and set scratch register
+         BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::EX24sa : Z80::EX16sa),
+-                ScratchReg).addReg(ScratchReg);
++                ScratchReg)
++            .addReg(ScratchReg,
++                    getUndefRegState(!isRegNeededAt(MBB, Next, ScratchReg)));
+       else
+         // Set scratch register directly
+         copyPhysReg(MBB, MI, DL, Reg, OrigReg);
+diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.h b/llvm/lib/Target/Z80/Z80InstrInfo.h
+--- a/llvm/lib/Target/Z80/Z80InstrInfo.h	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/Z80InstrInfo.h	2026-12-18 02:26:58
+@@ -99,6 +99,13 @@
+ 
+   MachineInstr &applySPAdjust(MachineInstr &MI) const;
+ 
++  /// True if some part of Reg is read at or after Pos (before being redefined)
++  /// in MBB or its successors. Exact post-RA liveness, scanned backward from the
++  /// end of the block.
++  bool isRegNeededAt(const MachineBasicBlock &MBB,
++                     MachineBasicBlock::const_iterator Pos,
++                     MCRegister Reg) const;
++
+   int64_t getFrameAdjustment(const MachineInstr &MI) const {
+     assert(isFrameInstr(MI) && "Not a frame instruction");
+     int64_t Amount = getFrameSize(MI) -
+diff -ru a/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp b/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp
+--- a/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp	2026-04-18 09:16:43
++++ b/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp	2026-12-18 02:26:58
+@@ -176,6 +176,8 @@
+   // if A hasnt changed when we see "ld a, X", we can eliminate the copy
+   // AMirroredInReg = X means the value currently in A is also in X
+   MCRegister AMirroredInReg = Z80::NoRegister;
++  // The instruction that made AMirroredInReg hold A's value.
++  MachineInstr *AMirrorMI = nullptr;
+ 
+   template <typename... Args> void assign(MCRegister Reg, Args &&...args) {
+     RegVals[Reg] = RegVal(std::forward<Args>(args)..., Reg, *TRI);
+@@ -1354,6 +1356,7 @@
+     clobberAll();
+     ZFlagReflectsAZero = false;
+     AMirroredInReg = Z80::NoRegister;
++    AMirrorMI = nullptr;
+     for (MachineBasicBlock::iterator I = MBB.begin(), E = MBB.end(); I != E;) {
+       MachineInstrBuilder MIB(MF, I);
+       // Keep the upstream v18+ liveness walk semantics here. This may be a bit
+@@ -1539,7 +1542,18 @@
+         if (!Z80::R8RegClass.contains(CopyDst) || !Z80::R8RegClass.contains(CopySrc))
+           break;
+         // if copying TO A from the register that mirrors A, the copy is redundant
+-        if (CopyDst == Z80::A && CopySrc == AMirroredInReg) {
++        if (CopyDst == Z80::A && CopySrc == AMirroredInReg && AMirrorMI) {
++          // A's value from AMirrorMI is now read later: it is no longer dead
++          // there, and nothing in between kills it.
++          for (MachineBasicBlock::iterator J(AMirrorMI), JE(MIB); J != JE; ++J)
++            for (MachineOperand &MO : J->operands())
++              if (MO.isReg() && MO.getReg() &&
++                  TRI->regsOverlap(MO.getReg(), Z80::A)) {
++                if (MO.isDef())
++                  MO.setIsDead(false);
++                else
++                  MO.setIsKill(false);
++              }
+           LLVM_DEBUG(dbgs() << "Erasing redundant copy to A from " 
+                             << TRI->getName(CopySrc) << " (A mirrors "
+                             << TRI->getName(AMirroredInReg) << "): ";
+@@ -1551,6 +1565,7 @@
+         // if copying FROM A to X, record that X now mirrors A
+         if (CopySrc == Z80::A) {
+           AMirroredInReg = CopyDst;
++          AMirrorMI = &*MIB;
+         }
+         break;
+       }
+@@ -1566,6 +1581,7 @@
+         // after ALU pseudo, explicit dest and A have the same value if dest is not A itself, record that dest mirrors A
+         if (ExplicitDst != Z80::A) {
+           AMirroredInReg = ExplicitDst;
++          AMirrorMI = &*MIB;
+         }
+         break;
+       }
+@@ -1640,7 +1656,10 @@
+             break;
+           }
+         }
+-        if (NewOpc != Z80::INSTRUCTION_LIST_END) {
++        // An implicit operand 0 (e.g. sbc hl,hl standing for ld hl,-1) is not
++        // the explicit def INC/DEC needs.
++        if (NewOpc != Z80::INSTRUCTION_LIST_END &&
++            !MIB->getOperand(0).isImplicit()) {
+           LLVM_DEBUG(dbgs() << "Replacing: "; MIB->dump();
+                      dbgs() << "     With: ");
+           MIB->setDesc(TII.get(NewOpc));

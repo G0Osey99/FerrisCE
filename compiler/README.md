@@ -63,12 +63,14 @@ Each of these was found by the device or coverage tests:
 | i128 split into 24-bit pieces (5 × 24 + 8) | Byte shuffles through memory wherever i128 met i64 halves: 40 KB functions, and a wrong sign in `i128 as f64` | i128 is split into 64-bit halves first, which share the i64 layout |
 | Frame offsets beyond IX's ±127 | The address arithmetic clobbered the carry of a folded `adc a, (ix+d)`, setting the top byte of every element of a large u128 array | Keep flags the rewritten instruction itself reads; reuse a scratch register only if nothing later reads it |
 | LTO keeps every exported runtime helper | A new project was 24 KB | `llc -function-sections -data-sections`, so `--gc-sections` drops unused code (3 KB) |
+| Liveness flags after pseudo expansion | `llc -verify-machineinstrs` failed in most functions: reads of "undefined" A, AF, HL and DE in saves, `or a, a` and ALU results that later code reads from A | Exact post-RA liveness (`Z80InstrInfo::isRegNeededAt`) decides undef and kill flags; the generated code was already correct |
 
 ## Known gaps
 
 `python3 compiler/coverage.py` compiles every non-generic function in
-`core.bc` separately; all 740 compile. `llc -verify-machineinstrs` still
-reports reads of undefined registers after post-RA pseudo expansion in large
-i128 functions (`or a, a` on an undefined A, and C); every differential test
-passes, but these deserve a look. There is no `alloc` and proc-macro crates
-cannot be built for eZ80.
+`core.bc` separately; all 740 compile. `llc -verify-machineinstrs` passes on
+the DEVTEST, DEVFLOAT and DEVWIDE programs except for one report: a libcall
+the legalizer emits while a call's arguments are being pushed (`_iand` inside
+`fmt_u64`, for example) nests a second call frame. The inner frame is empty,
+so the code is right; the verifier only checks the nesting. There is no
+`alloc` and proc-macro crates cannot be built for eZ80.
