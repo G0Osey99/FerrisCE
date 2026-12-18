@@ -4,6 +4,8 @@
 
 mod abi;
 mod dispatch;
+mod fixed;
+mod fxp;
 mod fmt;
 mod ints;
 #[cfg(target_arch = "ez80")]
@@ -26,13 +28,13 @@ fn tests() -> impl Iterator<Item = &'static Test> {
         #[cfg(not(target_arch = "ez80"))]
         { &[] }
     };
-    [abi::TESTS, native, ints::TESTS, fmt::TESTS, strs::TESTS, slices::TESTS, dispatch::TESTS, sdk]
+    [abi::TESTS, native, ints::TESTS, fmt::TESTS, strs::TESTS, slices::TESTS, dispatch::TESTS, fixed::TESTS, fxp::TESTS, sdk]
         .into_iter()
         .flatten()
 }
 
 fn values() -> impl Iterator<Item = &'static Value> {
-    [abi::VALUES, ints::VALUES, fmt::VALUES, strs::VALUES, slices::VALUES, dispatch::VALUES]
+    [abi::VALUES, ints::VALUES, fmt::VALUES, strs::VALUES, slices::VALUES, dispatch::VALUES, fixed::VALUES, fxp::VALUES]
         .into_iter()
         .flatten()
 }

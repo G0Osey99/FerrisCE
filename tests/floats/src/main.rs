@@ -3,16 +3,17 @@
 #![cfg_attr(target_arch = "ez80", no_std, no_main)]
 
 mod floats;
+mod math;
 
 #[cfg(target_arch = "ez80")]
 ferrisce::entry!(run);
 
 #[cfg(target_arch = "ez80")]
 fn run() -> u8 {
-    ferrisce::testing::run(floats::TESTS, floats::VALUES)
+    ferrisce::testing::run_iter(floats::TESTS.iter().chain(math::TESTS), floats::VALUES.iter())
 }
 
 #[cfg(not(target_arch = "ez80"))]
 fn main() {
-    ferrisce::testing::host_main(floats::TESTS.iter(), floats::VALUES.iter());
+    ferrisce::testing::host_main(floats::TESTS.iter().chain(math::TESTS), floats::VALUES.iter());
 }

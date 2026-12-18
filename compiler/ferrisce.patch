@@ -1276,3 +1276,12 @@ index cca8ff7..9bd8b03 100644
  
      while index < len {
          let old_offset = index;
+diff --git a/library/alloc/src/raw_vec.rs b/library/alloc/src/raw_vec.rs
+--- a/library/alloc/src/raw_vec.rs
++++ b/library/alloc/src/raw_vec.rs
+@@ -35,4 +35,5 @@
+ #[repr(transparent)]
+ #[cfg_attr(target_pointer_width = "16", rustc_layout_scalar_valid_range_end(0x7fff))]
++#[cfg_attr(target_pointer_width = "24", rustc_layout_scalar_valid_range_end(0x7f_ffff))]
+ #[cfg_attr(target_pointer_width = "32", rustc_layout_scalar_valid_range_end(0x7fff_ffff))]
+ #[cfg_attr(target_pointer_width = "64", rustc_layout_scalar_valid_range_end(0x7fff_ffff_ffff_ffff))]

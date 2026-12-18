@@ -95,6 +95,13 @@ fn usize_24() -> Result<(), u32> {
         check!(core::mem::size_of::<usize>() == 3 && usize::BITS == 24);
         let top = bb(usize::MAX);
         check!(top == 0xff_ffff);
+        // Three-byte strides must keep the low 24 bits, including wraps.
+        for n in [0usize, 1, 0x555555, 0x555556, 0x800000, 0xffffff] {
+            let v = bb(n);
+            check!(v.wrapping_mul(3) == ((n as u32 * 3) & 0xffffff) as usize);
+        }
+        let table = bb([top, 17, 0, 0xabc123]);
+        check!(table[bb(3usize)] == 0xabc123);
         check!(top.checked_add(1).is_none() && top.wrapping_add(2) == 1);
         check!(bb(0x1000usize) * bb(0x1000) == 0);
         check!(bb(0x800000usize).leading_zeros() == 0 && bb(1usize).leading_zeros() == 23);

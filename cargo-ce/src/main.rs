@@ -5,13 +5,14 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const HELP: &str = "FerrisCE 0.6
+const HELP: &str = "FerrisCE 0.9
   cargo ce new NAME        Create a native project (1-8 ASCII letters/digits)
   cargo ce build           Compile with the eZ80 Rust compiler through Cargo
   cargo ce run             Build, run in CEmu, save build/screen.png
   cargo ce test            Build, run in CEmu, require exit status zero and
                            passing ferrisce::testing tests
   cargo ce size [COUNT]    Build, then list bytes by kind, crate and function
+  cargo ce where ADDRESS   Name the function at an address from a panic screen
   cargo ce selftest        Run the whole SDK suite (SDK root)
   cargo ce bench | probe   SDK measurements (SDK root)
   cargo ce bridge build|run|test|bench
@@ -91,14 +92,18 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_arch, values("ez80
 /// A fingerprint of the compiler, sysroot, code generator, assembly runtime
 /// and code generation settings. Cargo tracks none of these, so a change
 /// must change RUSTFLAGS to force a rebuild and relink.
-fn toolchain_stamp() -> u64 {
+fn toolchain_stamp() -> Res<u64> {
     let mut files: Vec<PathBuf> = [
         ".tools/rustc-ce/target/debug/rustc-main",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcore.rlib",
+        ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/liballoc.rlib",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcompiler_builtins.rlib",
         ".tools/llvm-ce/out/bin/llc",
         ".tools/llvm-ce/out/bin/opt",
         "compiler/ferrisce-ld",
+        "compiler/rustc-dispatch",
+        ".tools/ce-opt",
+        ".tools/CEdev/meta/makefile.mk",
     ]
     .iter()
     .map(|p| sdk().join(p))
@@ -118,19 +123,82 @@ fn toolchain_stamp() -> u64 {
             h = h.wrapping_mul(1_000_003) ^ b as u64;
         }
     }
-    h
+    // Hash the names and contents of the inputs Cargo cannot see. Sorting
+    // also makes additions, removals and renames deterministic.
+    use std::hash::{Hash, Hasher};
+    let mut inputs = vec![sdk().join("ce.mk"), PathBuf::from("CE.name")];
+    // The assembly runtime is copied into every link.
+    for entry in fs::read_dir(sdk().join("compiler/rt"))? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("s") {
+            inputs.push(path);
+        }
+    }
+    if Path::new("csrc").try_exists()? {
+        for entry in fs::read_dir("csrc")? {
+            let path = entry?.path();
+            if matches!(path.extension().and_then(|s| s.to_str()), Some("c" | "h" | "s" | "asm")) {
+                inputs.push(path);
+            }
+        }
+    }
+    inputs.sort();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut hash);
+    fast_f32().hash(&mut hash);
+    for path in inputs {
+        path.hash(&mut hash);
+        fs::read(path)?.hash(&mut hash);
+    }
+    Ok(hash.finish())
+}
+
+/// `[package.metadata.ferrisce] float = "ti-os"` in Cargo.toml (or
+/// FERRISCE_FAST_F32=1) selects the TI-OS f32 routines CEdev C uses: faster,
+/// but without NaN, infinities, subnormals or correct rounding.
+fn fast_f32() -> bool {
+    env::var("FERRISCE_FAST_F32").as_deref() == Ok("1") || setting("float").as_deref() == Some("ti-os")
+}
+
+/// A string value from `[package.metadata.ferrisce]` in Cargo.toml.
+fn setting(name: &str) -> Option<String> {
+    let toml = fs::read_to_string("Cargo.toml").ok()?;
+    let mut section = String::new();
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+        } else if section == "package.metadata.ferrisce" {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == name {
+                    return Some(value.split('#').next().unwrap_or("").trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Build the current package for eZ80 and return its ce/ output folder.
 fn native_build() -> Res<PathBuf> {
+    let name = ce_name()?;
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // panic = "exit" leaves out the panic screen (about 400 bytes): a panic
+    // or trap still restores the screen and keypad and exits with status 0xFF.
+    let panic_exit = match setting("panic").as_deref() {
+        None | Some("screen") => "",
+        Some("exit") => " --cfg=ferrisce_panic_exit",
+        Some(other) => return Err(format!("unknown panic setting {other:?}: use \"screen\" or \"exit\"").into()),
+    };
     let flags = format!(
-        "-Clinker-plugin-lto --cfg=ferrisce_sysroot=\"{}\" --check-cfg=cfg(ferrisce_sysroot,values(any()))",
-        toolchain_stamp()
+        "-Clinker-plugin-lto --cfg=ferrisce_sysroot=\"{}\" --check-cfg=cfg(ferrisce_sysroot,values(any())) \
+         --check-cfg=cfg(ferrisce_panic_exit){panic_exit}",
+        toolchain_stamp()?
     );
     let output = Command::new(cargo)
         .args(["build", "--release", "--target", "ez80-none-elf"])
         .arg("--message-format=json-render-diagnostics")
+        .env("FERRISCE_NAME", &name)
+        .env("FERRISCE_FAST_F32", if fast_f32() { "1" } else { "0" })
         .env("RUSTC", sdk().join("compiler/rustc-dispatch"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_LINKER", sdk().join("compiler/ferrisce-ld"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_RUSTFLAGS", flags)
@@ -153,13 +221,21 @@ fn native_build() -> Res<PathBuf> {
         .last()
         .ok_or("Cargo built no executable. FerrisCE programs are binaries using ferrisce::entry!")?;
     let dir = Path::new(exe).parent().unwrap().join("ce");
-    let name = ce_name()?;
-    let bytes: u64 = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.8xp")))
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .sum();
+    let program = dir.join(format!("{name}.8xp"));
+    let mut bytes = fs::metadata(&program)
+        .map_err(|e| format!("missing program {} ({e}), rebuild with cargo clean", program.display()))?
+        .len();
+    if bytes == 0 {
+        return Err("empty calculator program".into());
+    }
+    for entry in fs::read_dir(&dir)? {
+        let file = entry?;
+        let part = file.file_name();
+        let part = part.to_string_lossy();
+        if part.starts_with(&format!("{name}.8xp.")) && part.ends_with(".8xv") {
+            bytes += file.metadata()?.len();
+        }
+    }
     println!("Built {} ({bytes} bytes)", dir.join(format!("{name}.8xp")).display());
     if bytes > RAM_BUDGET {
         eprintln!(
@@ -278,6 +354,15 @@ fn execute() -> Res {
             report.arg(dir.join(format!("{}.map", ce_name()?))).args(&words[1..]);
             if !report.status()?.success() {
                 return Err("size report failed".into());
+            }
+        }
+        ["where", address] => {
+            let map = Path::new("target/ez80-none-elf/release/ce").join(format!("{}.map", ce_name()?));
+            if !map.exists() {
+                return Err(format!("missing {}; run cargo ce build first", map.display()).into());
+            }
+            if !python("tools/where.py").arg(&map).arg(address).status()?.success() {
+                return Err("address lookup failed".into());
             }
         }
         ["run"] => emulate(&native_build()?, false)?,

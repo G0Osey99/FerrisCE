@@ -33,10 +33,66 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/G
  
    // We must emit a tail call if we have musttail.
    if (Info.IsMustTailCall && !CanTailCallOpt) {
+@@ -778,7 +787,25 @@
+   CallSeqStart.addImm(Handler.getFrameSize())
+       .addImm(Handler.getPreFrameAdjustment())
+       .addImm(Handler.getSetupFrameAdjustment());
++
++  // Legalizing an outgoing argument can insert a register-only libcall
++  // inside its caller's setup. It needs no stack adjustment. Keep the call
++  // and its regmask, but do not create a nested pair of frame pseudos.
++  if (!Handler.getFrameTotalSize() && !Handler.getFrameSize() &&
++      !Handler.getPreFrameAdjustment() && !Handler.getSetupFrameAdjustment() &&
++      !Handler.getDestroyFrameAdjustment()) {
++    auto It = CallSeqStart->getIterator();
++    while (It != CallSeqStart->getParent()->instr_begin()) {
++      --It;
++      if (It->getOpcode() == TII.getCallFrameDestroyOpcode())
++        break;
++      if (It->getOpcode() == TII.getCallFrameSetupOpcode()) {
++        CallSeqStart->eraseFromParent();
++        return true;
++      }
++    }
++  }
+-
++
+   auto CallSeqEnd = MIRBuilder.buildInstr(TII.getCallFrameDestroyOpcode())
+                         .addImm(Handler.getFrameTotalSize())
+                         .addImm(Handler.getDestroyFrameAdjustment());
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp
 --- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 02:26:58
-@@ -2219,6 +2219,24 @@
++++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 12:56:00
+@@ -40,6 +40,13 @@
+     Z80TrapRstVector("z80-trap-rst-vector", cl::Hidden, cl::init(0),
+                      cl::desc("RST vector for G_TRAP/G_DEBUGTRAP lowering "
+                               "(valid: 0, 8, ..., 56)"));
++
++// A call is three bytes longer than rst, so it must be chosen here, where
++// branch selection sees its real size, rather than patched into the output.
++static cl::opt<std::string>
++    Z80TrapCall("z80-trap-call", cl::Hidden, cl::init(""),
++                cl::desc("Lower G_TRAP/G_UBSANTRAP to a call to this "
++                         "function instead of an RST"));
+ 
+ static bool isValidTrapRstVector(unsigned Vector) {
+   return Vector <= 0x38 && (Vector & 0x7) == 0;
+@@ -351,8 +358,12 @@
+         "{0,8,16,24,32,40,48,56}");
+ 
+   MachineIRBuilder MIB(I);
+-  MIB.buildInstr(STI.is24Bit() ? Z80::RST24 : Z80::RST16)
+-      .addImm(Z80TrapRstVector);
++  if (!Z80TrapCall.empty() && I.getOpcode() != TargetOpcode::G_DEBUGTRAP)
++    MIB.buildInstr(STI.is24Bit() ? Z80::CALL24 : Z80::CALL16)
++        .addExternalSymbol(Z80TrapCall.c_str());
++  else
++    MIB.buildInstr(STI.is24Bit() ? Z80::RST24 : Z80::RST16)
++        .addImm(Z80TrapRstVector);
+   I.eraseFromParent();
+   return true;
+ }
+@@ -2219,6 +2230,24 @@
    Register InsertReg = I.getOperand(2).getReg();
    const TargetRegisterClass *InsertRC = getRegClass(InsertReg, MRI);
  
@@ -61,7 +117,7 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Targe
    unsigned Offset = I.getOperand(3).getImm();
  
    unsigned SubIdx = getSubRegIndex(TRI.getRegSizeInBits(*InsertRC), Offset);
-@@ -2227,6 +2245,17 @@
+@@ -2227,6 +2256,17 @@
      I.tieOperands(0, 1);
      I.getOperand(3).setImm(SubIdx);
    } else if (Offset % 8 == 0) {
@@ -79,18 +135,18 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Targe
      Register WideDstReg = DstReg;
      const TargetRegisterClass *WideDstRC = DstRC;
      Register WideSrcReg = SrcReg;
-@@ -2284,6 +2313,11 @@
-     if (WideDstReg != DstReg) {
-       if (!select(*MIB.buildTrunc(DstReg, WideDstReg)) ||
+@@ -2286,6 +2326,11 @@
            !RBI.constrainGenericRegister(WideDstReg, *WideDstRC, MRI))
-+        return false;
-+    }
+         return false;
+     }
 +    if (FinalDstReg != DstReg) {
 +      MIB.buildCopy(FinalDstReg, DstReg);
 +      if (!RBI.constrainGenericRegister(FinalDstReg, *FinalDstRC, MRI))
-         return false;
-     }
++        return false;
++    }
      I.eraseFromParent();
+   } else
+     return false;
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp
 --- a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-04-18 09:16:43
 +++ b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 02:26:58
@@ -393,8 +449,8 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/
    if (Opc == G_UMULO) {
      MIRBuilder.buildMul(MulReg, LHSReg, RHSReg);
 diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISelLowering.cpp
---- a/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 02:26:58
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 14:34:39
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.cpp	2026-12-18 14:34:39
 @@ -19,6 +19,11 @@
  #include "llvm/Support/KnownBits.h"
  using namespace llvm;
@@ -469,7 +525,24 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISel
    setLibcall(RTLIB::NEG_F64,          "_dneg",       CallingConv::Z80_LibCall   );
    setLibcall(RTLIB::CMP_F64,          "_dcmp",       CallingConv::Z80_LibCall_F );
    setLibcall(RTLIB::FPEXT_F32_F64,    "_ftod",       CallingConv::Z80_LibCall   );
-@@ -485,6 +517,10 @@
+@@ -260,6 +292,16 @@
+ /// and it is 'desirable' to use the type for the given node type. e.g. On ez80
+ /// i16 is legal, but undesirable since i16 instruction encodings are longer and
+ /// slower.
++bool Z80TargetLowering::isLegalAddressingMode(const DataLayout &DL,
++                                              const AddrMode &AM, Type *Ty,
++                                              unsigned AS,
++                                              Instruction *I) const {
++  // A global plus a scaled index: ld de, sym; add hl, hl; add hl, de.
++  if (AM.BaseGV && !AM.HasBaseReg && AM.Scale <= 2)
++    return true;
++  return TargetLowering::isLegalAddressingMode(DL, AM, Ty, AS, I);
++}
++
+ bool Z80TargetLowering::isTypeDesirableForOp(unsigned Opc, EVT VT) const {
+   // Check if it is a legal type.
+   if (!TargetLowering::isTypeDesirableForOp(Opc, VT))
+@@ -485,6 +527,10 @@
    MachineBasicBlock *copy1MBB = F->CreateMachineBasicBlock(LLVM_BB);
    F->insert(I, copy0MBB);
    F->insert(I, copy1MBB);
@@ -480,7 +553,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISel
  
    if (MI.getOpcode() != Z80::SetCC)
      (void)sinkSelectTrueArmComputation(MI, BB, copy0MBB, FalseReg, TrueReg,
-@@ -574,6 +610,9 @@
+@@ -574,6 +620,9 @@
    MachineBasicBlock *LDIR_BB = F->CreateMachineBasicBlock(LLVM_BB);
    MachineBasicBlock *LDDR_BB = F->CreateMachineBasicBlock(LLVM_BB);
    MachineBasicBlock *NextBB = F->CreateMachineBasicBlock(LLVM_BB);
@@ -491,8 +564,8 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.cpp b/llvm/lib/Target/Z80/Z80ISel
      F->insert(I, MBB);
      for (auto LiveIn : PhysRegs)
 diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLowering.h
---- a/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 02:26:58
+--- a/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 14:34:39
++++ b/llvm/lib/Target/Z80/Z80ISelLowering.h	2026-12-18 14:34:39
 @@ -17,7 +17,14 @@
  
  #include "llvm/CodeGen/TargetLowering.h"
@@ -508,9 +581,19 @@ diff -ru a/llvm/lib/Target/Z80/Z80ISelLowering.h b/llvm/lib/Target/Z80/Z80ISelLo
  class Z80Subtarget;
  class Z80TargetMachine;
  
+@@ -83,6 +90,9 @@
+   void setLibcall(RTLIB::Libcall Call, const char *Name, CallingConv::ID CC);
+ 
+ public:
++  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM,
++                             Type *Ty, unsigned AS,
++                             Instruction *I = nullptr) const override;
+   Z80TargetLowering(const Z80TargetMachine &TM, const Z80Subtarget &STI);
+ 
+ private:
 diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrInfo.cpp
---- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp	2026-12-18 02:26:58
+--- a/llvm/lib/Target/Z80/Z80InstrInfo.cpp
++++ b/llvm/lib/Target/Z80/Z80InstrInfo.cpp
 @@ -16,6 +16,7 @@
  #include "Z80.h"
  #include "Z80Subtarget.h"
@@ -571,21 +654,26 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      }
      BuildMI(MBB, MI, DL, get(Subtarget.is24Bit() ? Z80::LD24ri : Z80::LD16ri),
              DstReg).addImm(PopReg ? Is24Bit ? 3 : 2 : 0);
-@@ -1248,6 +1274,10 @@
+@@ -1247,6 +1273,10 @@
+   // see: https://github.com/llvm/llvm-project/issues/174251
    auto isFlagLiveForward = [&]() -> bool {
      if (RS && RS->isRegUsed(Z80::F))
-       return true;
++      return true;
 +    // The address arithmetic goes before MI, so flags MI itself reads (a
 +    // folded "adc a, (ix+d)" in a wide add chain) must survive it too.
 +    if (MI.readsRegister(Z80::F, &TRI))
-+      return true;
+       return true;
  
      MachineBasicBlock::iterator ScanStart = II;
-     ++ScanStart;
-@@ -1323,6 +1353,26 @@
-     return false;
-   };
- 
+@@ -1318,8 +1348,28 @@
+       if (!MO.isReg() || !MO.getReg())
+         continue;
+       if (TRI.regsOverlap(MO.getReg(), Cand))
++        return true;
++    }
++    return false;
++  };
++
 +  // The scavenger's liveness can be stale here (see isFlagLiveForward), so
 +  // a register only counts as free if nothing after MI reads it before
 +  // redefining it. Without this check, large frames (offsets beyond IX's
@@ -594,21 +682,18 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
 +    MachineBasicBlock::iterator I = II;
 +    for (++I; I != MBB.end(); ++I) {
 +      if (I->readsRegister(Reg, &TRI))
-+        return true;
+         return true;
 +      if (I->findRegisterDefOperandIdx(Reg, &TRI, /*isDead=*/false,
 +                                       /*Overlap=*/false) != -1)
 +        return false;
-+    }
+     }
 +    for (MachineBasicBlock *Succ : MBB.successors())
 +      for (const auto &LI : Succ->liveins())
 +        if (TRI.regsOverlap(LI.PhysReg, Reg))
 +          return true;
-+    return false;
-+  };
-+
- 	  auto selectUnusedNoOverlap = [&](const TargetRegisterClass *RC,
- 	                                   Register Exclude0,
- 	                                   Register Exclude1,
+     return false;
+   };
+ 
 @@ -1336,6 +1386,8 @@
  	        continue;
  	      if (regOverlapsMI(Reg))
@@ -618,7 +703,20 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  	      return Reg;
  	    }
  	    return Register();
-@@ -1403,7 +1455,9 @@
+@@ -1368,9 +1420,11 @@
+ 
+   auto pushPhys = [&](Register Reg) {
+     assert(Reg.isPhysical());
++    // The scratch register is saved around the sequence even when it holds
++    // nothing yet; then the push reads an undefined value on purpose.
+     applySPAdjust(
+         *BuildMI(MBB, II, DL, get(Is24Bit ? Z80::PUSH24r : Z80::PUSH16r))
+-             .addReg(Reg));
++             .addReg(Reg, isRegNeededAt(MBB, II, Reg) ? 0 : RegState::Undef));
+   };
+   auto popPhysBeforeMI = [&](Register Reg) {
+     assert(Reg.isPhysical());
+@@ -1403,7 +1457,9 @@
      copyRegister(MBB, II, DL, Op0Reg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -629,7 +727,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), Op0Reg)
          .addReg(Op0Reg).addReg(OffsetReg, RegState::Kill)
          ->addRegisterDead(Z80::F, &TRI);
-@@ -1505,7 +1559,9 @@
+@@ -1505,7 +1561,9 @@
      copyRegister(MBB, II, DL, ScratchReg, BaseReg);
      if (SaveFlags)
        applySPAdjust(
@@ -640,7 +738,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
      Register TempReg = createIfVirtual(ScratchReg, MRI);
      BuildMI(MBB, II, DL, get(Is24Bit ? Z80::ADD24ao : Z80::ADD16ao), TempReg)
          .addReg(ScratchReg).addReg(OffsetReg, RegState::Kill)
-@@ -1871,26 +1927,37 @@
+@@ -1871,26 +1929,37 @@
      Register Src1 = MI.getOperand(1).getReg();
      Register Src2 = MI.getOperand(2).getReg();
  
@@ -684,7 +782,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
    case Z80::LD8r0:
      if (MI.getOperand(0).getReg() == Z80::A) {
        MI.setDesc(get(Z80::XOR8ar));
-@@ -1937,9 +2004,16 @@
+@@ -1937,9 +2006,16 @@
    }
    case Z80::Sub16ao:
    case Z80::Sub24ao:
@@ -704,7 +802,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
  
      MI.setDesc(get(Opc == Z80::Cmp24ao || Opc == Z80::Sub24ao ? Z80::SBC24ao
                                                                : Z80::SBC16ao));
-@@ -1972,9 +2046,11 @@
+@@ -1972,9 +2048,11 @@
        // this sequence preserves incoming carry:
        //   sbc hl,hl ; HL = -CF
        //   adc hl,src; HL = src
@@ -719,7 +817,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        BuildMI(MBB, MI, DL, get(AdcOpc))
            .addReg(SrcReg)
            .addReg(HLReg, RegState::Implicit)
-@@ -2001,10 +2077,12 @@
+@@ -2001,10 +2079,12 @@
    case Z80::LD8rp: {
      MachineOperand &DstOp = MI.getOperand(0);
      if (Z80::I8RegClass.contains(DstOp.getReg())) {
@@ -735,7 +833,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        copyPhysReg(MBB, Next, DL, DstOp.getReg(), Z80::A, true);
        DstOp.setReg(Z80::A);
        applySPAdjust(
-@@ -2093,7 +2171,9 @@
+@@ -2093,7 +2173,9 @@
      MachineOperand &SrcOp = MI.getOperand(MI.getNumExplicitOperands() - 1);
      if (Z80::I8RegClass.contains(SrcOp.getReg())) {
        applySPAdjust(
@@ -746,7 +844,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        copyPhysReg(MBB, MI, DL, Z80::A, SrcOp.getReg(), SrcOp.isKill());
        SrcOp.setReg(Z80::A);
        SrcOp.setIsKill();
-@@ -2136,12 +2216,17 @@
+@@ -2136,12 +2218,17 @@
      if (Index) {
        MCRegister OrigSuperReg =
            TRI.getMatchingSuperReg(OrigReg, Z80::sub_short, &Z80::R24RegClass);
@@ -768,7 +866,7 @@ diff -ru a/llvm/lib/Target/Z80/Z80InstrInfo.cpp b/llvm/lib/Target/Z80/Z80InstrIn
        if (UseLEA)
          // Set scratch register
          BuildMI(MBB, MI, DL, get(Z80::LEA24ro), ScratchReg)
-@@ -2149,7 +2234,9 @@
+@@ -2149,7 +2236,9 @@
        else if (Reg == Z80::HL)
          // Save and set scratch register
          BuildMI(MBB, MI, DL, get(Is24Bit ? Z80::EX24sa : Z80::EX16sa),
@@ -864,3 +962,236 @@ diff -ru a/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp b/llvm/lib/Target/
            LLVM_DEBUG(dbgs() << "Replacing: "; MIB->dump();
                       dbgs() << "     With: ");
            MIB->setDesc(TII.get(NewOpc));
+diff -ru a/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp b/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
+--- a/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
++++ b/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
+@@ -649,3 +649,7 @@
+     LLVM_DEBUG(dbgs() << "... Hint always uses source's register bank.\n");
+-    MRI->setRegBank(MI.getOperand(0).getReg(), *RB);
++    // A target instruction (e.g. eZ80 PUSH24r) can already require a
++    // concrete register class. Setting the same bank erases that class.
++    Register Dst = MI.getOperand(0).getReg();
++    if (!MRI->getRegClassOrNull(Dst) || RBI->getRegBank(Dst, *MRI, *TRI) != RB)
++      MRI->setRegBank(Dst, *RB);
+     return true;
+diff -ru a/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp b/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp
+--- a/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp	2026-12-18 14:34:39
++++ b/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp	2026-12-18 14:34:39
+@@ -89,6 +89,35 @@
+   MI.eraseFromParent();
+ }
+ 
++// lshr (zext x), c -> zext (lshr x, c) for c below x's width. InstCombine
++// widens byte shifts that feed an index ((b >> 4) as usize), which would
++// otherwise legalize to a 24-bit __ishru call instead of a byte shift.
++static bool matchNarrowLShrZExt(MachineInstr &MI, MachineRegisterInfo &MRI,
++                                Register &SrcReg) {
++  if (!mi_match(MI.getOperand(1).getReg(), MRI, m_GZExt(m_Reg(SrcReg))))
++    return false;
++  auto Amt =
++      getIConstantVRegValWithLookThrough(MI.getOperand(2).getReg(), MRI);
++  LLT SrcTy = MRI.getType(SrcReg);
++  return Amt && SrcTy.isScalar() && Amt->Value.ugt(0) &&
++         Amt->Value.ult(SrcTy.getSizeInBits());
++}
++
++static void applyNarrowLShrZExt(MachineInstr &MI, MachineIRBuilder &Builder,
++                                GISelChangeObserver &Observer,
++                                Register SrcReg) {
++  MachineRegisterInfo &MRI = *Builder.getMRI();
++  auto Amt =
++      getIConstantVRegValWithLookThrough(MI.getOperand(2).getReg(), MRI);
++  Builder.setInstrAndDebugLoc(MI);
++  LLT SrcTy = MRI.getType(SrcReg);
++  auto Shift = Builder.buildLShr(
++      SrcTy, SrcReg, Builder.buildConstant(LLT::scalar(8), Amt->Value.getZExtValue()));
++  Builder.buildZExt(MI.getOperand(0), Shift);
++  Observer.erasingInstr(MI);
++  MI.eraseFromParent();
++}
++
+ static bool matchFlipSetCCCond(MachineInstr &MI, MachineRegisterInfo &MRI,
+                                MachineInstr *&SetCCMI) {
+   int64_t Imm;
+@@ -204,7 +233,35 @@
+                      F.hasMinSize());
+   Z80PreLegalizerCombinerImpl Impl(MF, CInfo, &TPC, *KB, /*CSEInfo*/ nullptr,
+                                    RuleConfig, ST, MDT, LI);
+-  return Impl.combineMachineInstrs();
++  bool Changed = Impl.combineMachineInstrs();
++  if (!EnableOpt || !ST.is24Bit())
++    return Changed;
++
++  // ADL arrays of pointers and usize use a three-byte stride. Lower x*3
++  // after the generic combines, before G_MUL becomes an __imulu call.
++  // Two additions preserve all 24 low bits, including wrapping products.
++  auto &MRI = MF.getRegInfo();
++  for (auto &Block : MF) {
++    for (auto &MI : make_early_inc_range(Block)) {
++      if (MI.getOpcode() != TargetOpcode::G_MUL)
++        continue;
++      Register Dst = MI.getOperand(0).getReg();
++      if (MRI.getType(Dst) != LLT::scalar(24))
++        continue;
++      Register X = MI.getOperand(1).getReg();
++      if (!mi_match(MI.getOperand(2).getReg(), MRI, m_SpecificICst(3))) {
++        if (!mi_match(X, MRI, m_SpecificICst(3)))
++          continue;
++        X = MI.getOperand(2).getReg();
++      }
++      MachineIRBuilder B(MI);
++      auto Twice = B.buildAdd(LLT::scalar(24), X, X);
++      B.buildAdd(Dst, Twice, X);
++      MI.eraseFromParent();
++      Changed = true;
++    }
++  }
++  return Changed;
+ }
+ 
+ char Z80PreLegalizerCombiner::ID = 0;
+diff -ru a/llvm/lib/Target/Z80/Z80FrameLowering.h b/llvm/lib/Target/Z80/Z80FrameLowering.h
+--- a/llvm/lib/Target/Z80/Z80FrameLowering.h
++++ b/llvm/lib/Target/Z80/Z80FrameLowering.h
+@@ -65,6 +65,11 @@
+   bool isFPSaved(const MachineFunction &MF) const;
+   bool hasReservedCallFrame(const MachineFunction &MF) const override;
+   bool needsFrameIndexResolution(const MachineFunction &MF) const override;
++  void orderFrameObjects(const MachineFunction &MF,
++                         SmallVectorImpl<int> &ObjectsToAllocate) const override;
++  bool allocateLocalStackBlockLast(const MachineFunction &MF) const override {
++    return true;
++  }
+   unsigned getSlotSize() const { return SlotSize; }
+   int64_t ensureFramePointerBias(MachineFunction &MF) const;
+ 
+diff -ru a/llvm/lib/Target/Z80/Z80FrameLowering.cpp b/llvm/lib/Target/Z80/Z80FrameLowering.cpp
+--- a/llvm/lib/Target/Z80/Z80FrameLowering.cpp
++++ b/llvm/lib/Target/Z80/Z80FrameLowering.cpp
+@@ -17,7 +17,9 @@
+ #include "Z80InstrInfo.h"
+ #include "Z80MachineFunctionInfo.h"
+ #include "Z80Subtarget.h"
++#include "llvm/CodeGen/MachineDominators.h"
+ #include "llvm/CodeGen/MachineFrameInfo.h"
++#include "llvm/CodeGen/MachineLoopInfo.h"
+ #include "llvm/CodeGen/MachineFunction.h"
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
+@@ -220,6 +222,38 @@
+     const MachineFunction &MF) const {
+   return TargetFrameLowering::needsFrameIndexResolution(MF) ||
+          !hasReservedCallFrame(MF);
++}
++
++// Locals are addressed as (ix+d) with d in -128..127. Anything further away
++// costs a six-instruction sequence that moves IX and back on every access, so
++// a large array allocated first pushes every spill slot out of reach. Allocate
++// the most used bytes first, nearest IX: static uses weighted by loop depth,
++// divided by object size. Objects are allocated in list order, starting next
++// to the frame pointer.
++void Z80FrameLowering::orderFrameObjects(
++    const MachineFunction &MF, SmallVectorImpl<int> &ObjectsToAllocate) const {
++  if (ObjectsToAllocate.size() < 2)
++    return;
++  const MachineFrameInfo &MFI = MF.getFrameInfo();
++  MachineDominatorTree MDT(const_cast<MachineFunction &>(MF));
++  MachineLoopInfo MLI(MDT);
++  std::vector<uint64_t> Weight(MFI.getObjectIndexEnd());
++  for (const MachineBasicBlock &MBB : MF) {
++    uint64_t BlockWeight = uint64_t(1) << (3 * std::min(MLI.getLoopDepth(&MBB), 5u));
++    for (const MachineInstr &MI : MBB)
++      for (const MachineOperand &MO : MI.operands())
++        if (MO.isFI() && MO.getIndex() >= 0 &&
++            unsigned(MO.getIndex()) < Weight.size())
++          Weight[MO.getIndex()] += BlockWeight;
++  }
++  auto Size = [&](int FI) -> uint64_t {
++    int64_t S = MFI.getObjectSize(FI);
++    return S > 0 ? S : 3;
++  };
++  // Weight[A] / Size(A) > Weight[B] / Size(B), without division.
++  llvm::stable_sort(ObjectsToAllocate, [&](int A, int B) {
++    return Weight[A] * Size(B) > Weight[B] * Size(A);
++  });
+ }
+ 
+ Z80FrameLowering::StackAdjustmentMethod
+diff -ru a/llvm/include/llvm/CodeGen/TargetFrameLowering.h b/llvm/include/llvm/CodeGen/TargetFrameLowering.h
+--- a/llvm/include/llvm/CodeGen/TargetFrameLowering.h
++++ b/llvm/include/llvm/CodeGen/TargetFrameLowering.h
+@@ -415,6 +415,13 @@
+                     SmallVectorImpl<int> &objectsToAllocate) const {
+   }
+ 
++  /// Place the block that LocalStackSlotAllocation pre-allocated after the
++  /// other stack objects instead of next to the callee-saved area, so that
++  /// orderFrameObjects can put spill slots nearest the frame pointer.
++  virtual bool allocateLocalStackBlockLast(const MachineFunction &MF) const {
++    return false;
++  }
++
+   /// Check whether or not the given \p MBB can be used as a prologue
+   /// for the target.
+   /// The prologue will be inserted first in this basic block.
+diff -ru a/llvm/lib/CodeGen/PrologEpilogInserter.cpp b/llvm/lib/CodeGen/PrologEpilogInserter.cpp
+--- a/llvm/lib/CodeGen/PrologEpilogInserter.cpp
++++ b/llvm/lib/CodeGen/PrologEpilogInserter.cpp
+@@ -935,7 +935,7 @@
+   // check for whether the frame is large enough to want to use virtual
+   // frame index registers. Functions which don't want/need this optimization
+   // will continue to use the existing code path.
+-  if (MFI.getUseLocalStackAllocationBlock()) {
++  auto AllocateLocalBlock = [&] {
+     Align Alignment = MFI.getLocalFrameMaxAlign();
+ 
+     // Adjust to alignment boundary.
+@@ -955,7 +955,11 @@
+     Offset += MFI.getLocalFrameSize();
+ 
+     MaxAlign = std::max(Alignment, MaxAlign);
+-  }
++  };
++  bool LocalBlockLast = TFI.allocateLocalStackBlockLast(MF) &&
++                        !MFI.hasStackProtectorIndex();
++  if (MFI.getUseLocalStackAllocationBlock() && !LocalBlockLast)
++    AllocateLocalBlock();
+ 
+   // Retrieve the Exception Handler registration node.
+   int EHRegNodeFrameIndex = std::numeric_limits<int>::max();
+@@ -1093,6 +1097,9 @@
+                            StackBytesFree))
+       AdjustStackOffset(MFI, Object, StackGrowsDown, Offset, MaxAlign);
+ 
++  if (MFI.getUseLocalStackAllocationBlock() && LocalBlockLast)
++    AllocateLocalBlock();
++
+   // Make sure the special register scavenging spill slot is closest to the
+   // stack pointer.
+   if (RS && !EarlyScavengingSlots) {
+diff -ru a/llvm/lib/Target/Z80/Z80Combine.td b/llvm/lib/Target/Z80/Z80Combine.td
+--- a/llvm/lib/Target/Z80/Z80Combine.td	2026-12-18 14:34:39
++++ b/llvm/lib/Target/Z80/Z80Combine.td	2026-12-18 14:34:39
+@@ -18,6 +18,13 @@
+          [{ return matchCombineTruncShift(*${mi}, MRI, ${matchinfo}); }]),
+   (apply [{ applyCombineTruncShift(*${mi}, B, Observer, ${matchinfo}); }])>;
+ 
++def narrow_lshr_zext_matchdata : GIDefMatchData<"Register">;
++def narrow_lshr_zext : GICombineRule<
++  (defs root:$mi, narrow_lshr_zext_matchdata:$matchinfo),
++  (match (wip_match_opcode G_LSHR):$mi,
++         [{ return matchNarrowLShrZExt(*${mi}, MRI, ${matchinfo}); }]),
++  (apply [{ applyNarrowLShrZExt(*${mi}, B, Observer, ${matchinfo}); }])>;
++
+ def flip_setcc_matchdata : GIDefMatchData<"MachineInstr *">;
+ def flip_setcc_cond : GICombineRule<
+   (defs root:$mi, flip_setcc_matchdata:$matchinfo),
+@@ -44,7 +51,7 @@
+ def Z80PreLegalizerCombiner
+     : GICombiner<"Z80PreLegalizerCombinerImpl", [
+         and_ext, and_or_disjoint_mask, combine_ext_or_trunc, combine_identity,
+-        combine_trunc_shift, constant_fold, z80_const_combines, div_rem_to_divrem,
++        combine_trunc_shift, narrow_lshr_zext, constant_fold, z80_const_combines, div_rem_to_divrem,
+         ext_ext_fold, flip_cmp_cond,
+         flip_setcc_cond, form_bitfield_extract, funnel_shift,
+         funnel_shift_combines, hoist_logic_op_with_same_opcode_hands,

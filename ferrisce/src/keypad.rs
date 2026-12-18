@@ -51,6 +51,7 @@ impl State {
 /// Scan the whole matrix once and return the held keys.
 pub fn scan() -> State {
     let mut state = State::default();
+    crate::rt::on_fatal(crate::rt::KEYPAD, Some(kb_Reset));
     unsafe {
         kb_Scan();
         for g in 1..8 {

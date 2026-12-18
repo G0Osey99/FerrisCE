@@ -1,18 +1,18 @@
 //! TI-OS home screen, keys and timing through CEdev's libce.
-use core::ffi::{c_char, c_uint};
 use core::fmt;
 
 extern "C" {
     fn os_ClrLCD();
     fn os_HomeUp();
     fn os_DrawStatusBar();
-    fn os_PutStrFull(string: *const c_char) -> c_uint;
     fn os_NewLine();
     fn os_SetCursorPos(row: u8, col: u8);
     fn os_GetCSC() -> u8;
     fn os_DisableCursor();
     fn os_EnableCursor();
     fn delay(msec: u16);
+    // compiler/rt/print.s
+    fn __ferrisce_print_str(bytes: *const u8, len: usize);
 }
 
 /// Clear the home screen, move the cursor home and redraw the status bar.
@@ -26,33 +26,16 @@ pub fn clear_home() {
 
 /// Print text at the cursor, wrapping at the screen edge. Bytes are TI font
 /// codes, which match ASCII for printable characters. Zero bytes are skipped.
+// Always inlined so compiler/ce-opt.cpp sees literal arguments.
+#[inline(always)]
 pub fn print(text: &str) {
     print_bytes(text.as_bytes())
 }
 
 /// Print raw TI font bytes.
+#[inline(always)]
 pub fn print_bytes(bytes: &[u8]) {
-    let mut chunk = [0u8; 33];
-    let mut n = 0;
-    for &b in bytes {
-        if b == 0 {
-            continue;
-        }
-        chunk[n] = b;
-        n += 1;
-        if n == chunk.len() - 1 {
-            flush(&mut chunk, &mut n);
-        }
-    }
-    flush(&mut chunk, &mut n);
-}
-
-fn flush(chunk: &mut [u8; 33], n: &mut usize) {
-    if *n > 0 {
-        chunk[*n] = 0;
-        unsafe { os_PutStrFull(chunk.as_ptr() as *const c_char) };
-        *n = 0;
-    }
+    unsafe { __ferrisce_print_str(bytes.as_ptr(), bytes.len()) }
 }
 
 /// Move the cursor to the start of the next line.

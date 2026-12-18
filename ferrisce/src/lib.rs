@@ -19,8 +19,24 @@ pub mod os;
 #[cfg(target_arch = "ez80")]
 pub mod rt;
 pub mod testing;
+pub mod fixed;
+pub mod fx;
+pub mod math;
 
 #[cfg(not(target_arch = "ez80"))]
 mod bridge;
 #[cfg(not(target_arch = "ez80"))]
 pub use bridge::*;
+
+#[cfg(all(target_arch = "ez80", feature = "heap"))]
+pub mod memory;
+
+#[cfg(target_arch = "ez80")]
+pub mod appvar;
+
+#[cfg(target_arch = "ez80")]
+pub mod stack;
+#[cfg(target_arch = "ez80")]
+pub mod time;
+#[cfg(target_arch = "ez80")]
+pub mod save;

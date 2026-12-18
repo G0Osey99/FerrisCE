@@ -16,6 +16,9 @@ from pathlib import Path
 
 from bench import ROOT, runner
 import device
+import app_bench
+import pulse_bench
+import suite
 
 DEVICE = ROOT / "tests/device"
 
@@ -42,6 +45,7 @@ def native_samples(exe):
             args.append(re.search(rf"break 3 at {pc}: .*?stack: (.*)", r["log"])[1].split()[6:9])
         if args[0] != args[1] or args[0] != ["20", "00", "00"]:
             sys.exit(f"C and Rust lengths differ: {args}")
+    results["kernel_bytes"] = {fn: app_bench.function_size(program, fn) for fn in pcs}
     return results
 
 
@@ -69,6 +73,14 @@ if __name__ == "__main__":
         exe = runner(Path(tmp))
         report = native_samples(exe)
         report.update(bridge_samples(exe))
-    for fn, values in report.items():
-        print(fn, values, "median", statistics.median(values))
+        print("Routine bytes", report["kernel_bytes"])
+        for fn in ("native_sum", "c_sum", "buffer_sum"):
+            print(fn, report[fn], "median", statistics.median(report[fn]), flush=True)
+        report.update(app_bench.measure(Path(tmp)))
+        report['pulse'] = pulse_bench.measure(Path(tmp))
+        report['suite'] = suite.measure(Path(tmp))
     (ROOT / "build/native/bench.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(suite.table(report["suite"]))
+    failures = list(app_bench.regressions(report)) + list(suite.regressions(report["suite"]))
+    if failures:
+        sys.exit("Benchmark regressions: " + ", ".join(failures))

@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "bench-graphics"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ferrisce = { path = "../../ferrisce" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("ez80"))'] }
+
+[profile.release]
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+lto = false
+
+[profile.dev]
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
