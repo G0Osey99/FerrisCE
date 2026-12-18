@@ -15,9 +15,9 @@ boots. Tests require a zero exit status, the expected image checksum, matching
 
 | Application | Rust cycles | C cycles | Rust / C | Rust .8xp | C .8xp |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [ROUTE](examples/route/src/main.rs) | 3,376,764 | 4,142,147 | 0.82× | 2,685 B | 1,692 B |
-| [CONTRAST](examples/contrast/src/main.rs) | 7,197,540 | 7,211,604 | 0.998× | 1,865 B | 1,599 B |
-| [PULSE](examples/pulse/src/main.rs), nine board draws | 19,935,759 | 19,694,285 | 1.01× | 6,390 B | 4,178 B |
+| [ROUTE](examples/route/src/main.rs) | 3,276,308 | 4,142,147 | 0.79× | 2,209 B | 1,692 B |
+| [CONTRAST](examples/contrast/src/main.rs) | 7,197,530 | 7,211,604 | 0.998× | 1,856 B | 1,599 B |
+| [PULSE](examples/pulse/src/main.rs), nine board draws | 19,934,667 | 19,694,285 | 1.01× | 5,980 B | 4,178 B |
 
 The [C programs](tools/fixtures/images.c) use CEdev with the same packaging
 and inputs. ROUTE and CONTRAST timings run from entry to return of
@@ -26,10 +26,10 @@ calculation, checksum and release. Output buffer allocation, display, key
 wait and startup are outside the timed region. PULSE sums the nine
 `draw_board` calls of a level-one playthrough against
 [pulse.c](tools/fixtures/pulse.c). File sizes cover the complete
-uncompressed programs. The Rust sizes include the panic screen, about 400 bytes
-(`panic = "exit"` in Cargo.toml leaves it out: ROUTE 2,291 B, PULSE 6,004 B), and a three-byte-longer call at each bounds or overflow check,
+uncompressed programs. The Rust sizes include the panic screen, about 150 bytes
+(`panic = "exit"` in Cargo.toml leaves it out: ROUTE 2,063 B, PULSE 5,834 B), and a three-byte-longer call at each bounds or overflow check,
 which previously rebooted the calculator with a one-byte `rst 0`; before
-that change ROUTE was 1,979 B and PULSE 5,118 B. The timed function sections alone occupy 581 versus
+that change ROUTE was 1,979 B and PULSE 5,118 B. The timed function sections alone occupy 585 versus
 488 bytes for ROUTE and 399 versus 374 for CONTRAST. They exclude separately
 linked helpers.
 
@@ -77,21 +77,29 @@ host. The bench checks both screens match, then records three boots each.
 
 | Benchmark | Rust cycles | C cycles | Rust / C | Rust workload | C workload | Rust .8xp | C .8xp |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [sort](benchmarks/sort/src/main.rs) | 11,558,664 | 10,343,662 | 1.12× | 520 B | 479 B | 2,277 B | 1,260 B |
-| [strings](benchmarks/strings/src/main.rs) | 15,826,481 | 17,313,312 | 0.91× | 1,476 B | 2,223 B | 3,679 B | 3,356 B |
-| [fixed](benchmarks/fixed/src/main.rs) | 43,730,353 | 44,782,301 | 0.98× | 1,164 B | 1,166 B | 3,448 B | 2,527 B |
-| [physics](benchmarks/physics/src/main.rs) | 40,654,461 | 33,347,275 | 1.22× | 2,081 B | 3,731 B | 5,738 B | 4,641 B |
-| physics, `float = "ti-os"` | 27,660,779 | 33,347,275 | 0.83× | 1,896 B | 3,731 B | 3,742 B | 4,641 B |
-| [graphics](benchmarks/graphics/src/main.rs) | 42,532,002 | 41,938,066 | 1.01× | 3,534 B | 3,687 B | 6,175 B | 4,689 B |
+| [sort](benchmarks/sort/src/main.rs) | 11,455,704 | 10,343,662 | 1.11× | 513 B | 479 B | 1,801 B | 1,260 B |
+| [strings](benchmarks/strings/src/main.rs) | 15,826,641 | 17,313,312 | 0.91× | 1,476 B | 2,223 B | 3,237 B | 3,356 B |
+| [fixed](benchmarks/fixed/src/main.rs) | 43,729,256 | 44,782,301 | 0.98× | 1,164 B | 1,166 B | 2,980 B | 2,527 B |
+| [physics](benchmarks/physics/src/main.rs) | 31,534,313 | 33,347,275 | 0.95× | 2,081 B | 3,731 B | 5,397 B | 4,641 B |
+| physics, `float = "ti-os"` | 27,658,567 | 33,347,275 | 0.83× | 1,896 B | 3,731 B | 3,300 B | 4,641 B |
+| [graphics](benchmarks/graphics/src/main.rs) | 41,918,214 | 41,938,066 | 1.00× | 3,530 B | 3,687 B | 5,702 B | 4,689 B |
 
 Every case repeated identically over three boots. Before the backend work
 below, the five cases ran at 1.23, 1.25, 1.25, 1.46 and 1.16 times C.
-Rust is now faster on strings and fixed and level on graphics. Sort still
-spends about 1.2M extra cycles in its inner loop: the loop's indices live
-in frame slots and are copied through registers more than C's. In physics
-the gap is Rust's IEEE f32 routines, which run at 1.1–2.0× the TI-OS
-routines CEdev C calls (see [IEEE f32 cost](#ieee-f32-cost)). With the same
-TI-OS routines (`float = "ti-os"`) Rust is 0.83× C.
+Rust is now faster on strings, fixed and physics and level on graphics.
+Physics is faster even though Rust's f32 is IEEE-correct and the TI-OS
+routines CEdev C calls are not (see [IEEE f32 cost](#ieee-f32-cost)); with
+the same TI-OS routines (`float = "ti-os"`) Rust is 0.83× C. Sort still
+spends about 1.1M extra cycles in its inner loop: it keeps five values live
+across the loop and the eZ80 has room for about four, so the pointer, bound
+and loaded value go through IX frame slots (about 25 cycles a load) more
+often than in C. LLVM's register-allocator and strength-reduction options
+did not change that.
+
+Rust programs are larger than C mainly because of the panic screen (about
+150 bytes; C has none) and `report`'s checked decimal loop. The size work
+below took 460–480 bytes off every benchmark; strings and physics with
+TI-OS floats are now smaller than C.
 
 What changed, each confirmed on the ROM with
 `python3 tools/profile.py PROGRAM.8xp NAME [FUNCTION]`, which charges every
@@ -110,7 +118,21 @@ listing):
 - Bounds checks proven by a dominating access, guard or loop-entry test are
   removed.
 - TI-OS calls now load IY with the OS flags pointer as CEdev C does. Before,
-  a program that kept a value in IY could corrupt the screen. Run one case quickly with
+  a program that kept a value in IY could corrupt the screen.
+- IEEE f32 runtime. `fadd` orders and aligns normal operands in registers
+  with one shift routine, `fmul` keeps the operand bytes and exponent in
+  registers and packs in range results directly, and rounding, normalizing
+  and compares no longer round-trip through the frame (physics 1.22× →
+  0.95×).
+- Addressing modes. The backend tells loop strength reduction that a global
+  plus a doubled index is one address (`ld de, sym; add hl, hl; add hl, de`),
+  so it keeps fewer pointers live (sort 1.12× → 1.11×).
+- Size. The trap report (console line and panic screen) is assembly in
+  [compiler/rt/trap.s](compiler/rt/trap.s) instead of about 500 bytes of
+  Rust, `print` is one byte loop in [compiler/rt/print.s](compiler/rt/print.s)
+  instead of a 33-byte chunk buffer, and a byte shifted for an index
+  (`(b >> 4) as usize`) stays an 8-bit shift instead of calling the 24-bit
+  `__ishru`. Each benchmark lost 460–480 bytes. Run one case quickly with
 `cd benchmarks/sort && cargo ce test`, or just the suite with
 `FERRISCE_CEMU=… python3 tools/suite.py`. Each case fails `cargo ce bench` if
 its ratio rises more than about 5% above the figure above (see `BUDGET` in
@@ -175,25 +197,27 @@ build/native/.
 
 ## IEEE f32 cost
 
-Cycles for 8 operations on varied operands, in the instrumented CEmu on the
-personal ROM. "0.5" is the Rust soft-float FerrisCE used before; "0.6" is the
-eZ80 assembly in compiler/rt/ferrisce_f32.s; "TI-OS" is `FERRISCE_FAST_F32=1`.
+Cycles for one call of each kernel below (8 operations on varied operands
+plus the loop), in the instrumented CEmu on the personal ROM. "IEEE" is
+FerrisCE's eZ80 assembly in compiler/rt/ferrisce_f32.s; "TI-OS" is
+`FERRISCE_FAST_F32=1` (the routines CEdev C calls).
 
-| Kernel | 0.5 IEEE | 0.6 IEEE | TI-OS | 0.6 / TI-OS |
-| --- | ---: | ---: | ---: | ---: |
-| add | 15,291 | 2,363 | 2,025 | 1.17× |
-| sub | — | 2,396 | 1,869 | 1.28× |
-| mul | 24,024 | 2,484 | 2,278 | 1.09× |
-| div | 51,897 | 3,349 | 3,003 | 1.12× |
-| less than | 4,934 | 1,548 | 891 | 1.74× |
-| i32 to f32 | 19,648 | 6,235 | 3,326 | 1.87× |
-| f32 to i32 | 19,629 | 6,255 | 3,151 | 1.99× |
+| Kernel | IEEE | TI-OS | IEEE / TI-OS |
+| --- | ---: | ---: | ---: |
+| add | 14,093 | 13,396 | 1.05× |
+| sub | 15,535 | 13,972 | 1.11× |
+| mul | 16,966 | 15,988 | 1.06× |
+| div | 26,411 | 22,971 | 1.15× |
+| less than | 7,625 | 6,267 | 1.22× |
+| i32 to f32 | 8,330 | 5,688 | 1.46× |
+| f32 to i32 | 27,679 | 19,512 | 1.42× |
 
 A kernel of 16 iterations of `a * 1.0001 + 0.5 - (i as f32) / 3.0` with a
-compare took 2,006,465 cycles in 0.5, 205,266 in 0.6 and 146,075 with the
-TI-OS routines (1.41×). The TI-OS routines are not IEEE-correct: besides
-lacking NaN and infinity, about 15% of their additions and subtractions of
-ordinary numbers are off by one unit in the last place.
+compare took 146,613 cycles, against 126,218 with the TI-OS routines (1.16×;
+0.6's routines were 1.41× on the same kernel, and its single operations
+1.09–1.99×). The TI-OS routines are not IEEE-correct: besides lacking NaN
+and infinity, about 15% of their additions and subtractions of ordinary
+numbers are off by one unit in the last place.
 
 ## Code size
 

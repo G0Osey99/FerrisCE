@@ -30,36 +30,37 @@ FRAME = 28
 ; Round [HL:C] to nearest even and pack with biased exponent A (1..254; a
 ; significand without bit 23 at exponent 1 is subnormal) and the sign at
 ; ix+8. A carry out of the significand bumps the exponent, up to infinity.
+; The packed value is ((exponent - 1) << 23) + significand + round, so a
+; carry out of the significand or a subnormal's carry into bit 23 bumps the
+; exponent field. Clobbers DE.
 ___ferrisce_f32_pack:
-	ld	b, a
-	ld	a, c
-	cp	a, 0x80
-	jr	c, .Lpack_down
-	jr	nz, .Lpack_up
-	bit	0, l
-	jr	z, .Lpack_down
-.Lpack_up:
-	ld	de, 1
-	jr	.Lpack_go
-.Lpack_down:
-	ld	de, 0
-.Lpack_go:
-	ld	a, b
 	dec	a
 	srl	a
-	jr	nc, .Lpack_even
-	ld	bc, 0x800000
-	add	hl, bc
-	adc	a, 0
-.Lpack_even:
+	ld	b, a
+	jr	nc, .Lpack_round
+	; Even exponent: bit 23 (set) becomes the exponent's low bit, 0.
+	ld	de, 0x800000
 	add	hl, de
-	adc	a, 0
-	or	a, (ix + 8)
+	inc	b
+.Lpack_round:
+	ld	a, c
+	add	a, a
+	jr	nc, .Lpack_done
+	jr	nz, .Lpack_up
+	bit	0, l
+	jr	z, .Lpack_done
+.Lpack_up:
+	ld	de, 1
+	add	hl, de
+	jr	nc, .Lpack_done
+	inc	b
+.Lpack_done:
+	ld	a, (ix + 8)
+	or	a, b
 	push	hl
 	pop	bc
 ___ferrisce_f32_ret:
-	ld	hl, FRAME
-	add	hl, sp
+	lea	hl, ix + FRAME
 	ld	sp, hl
 	pop	de
 	pop	hl
@@ -97,36 +98,40 @@ ___ferrisce_f32_nan_y:
 ; Normalize [HL:C] left until bit 23 is set or exponent A reaches 1, then
 ; round and pack. HL must not be zero unless C is nonzero.
 ___ferrisce_f32_normpack:
-	ld	(ix + 9), a
+	ld	b, a
 .Lnorm_bytes:
 	ld	(ix + 24), hl
 	ld	a, (ix + 26)
 	or	a, a
 	jr	nz, .Lnorm_bits
-	ld	a, (ix + 9)
+	ld	a, b
 	cp	a, 9
-	jr	c, .Lnorm_bits
+	jr	c, .Lnorm_top0
 	sub	a, 8
-	ld	(ix + 9), a
+	ld	b, a
 	ld	(ix + 25), hl
 	ld	(ix + 24), c
 	ld	hl, (ix + 24)
 	ld	c, 0
 	jr	.Lnorm_bytes
+.Lnorm_top0:
+	xor	a, a
 .Lnorm_bits:
-	bit	7, (ix + 26)
-	jr	nz, .Lnorm_done
-	ld	a, (ix + 9)
-	cp	a, 2
+	; A tracks the top byte: its bit 7 is bit 23 of HL. (With a zero top
+	; byte the exponent runs out before a one could reach bit 23.) B is
+	; the exponent.
+.Lnorm_bit:
+	add	a, a
 	jr	c, .Lnorm_done
-	dec	a
-	ld	(ix + 9), a
+	dec	b
+	jr	z, .Lnorm_min
 	sla	c
 	adc	hl, hl
-	ld	(ix + 24), hl
-	jr	.Lnorm_bits
+	jr	.Lnorm_bit
+.Lnorm_min:
+	inc	b
 .Lnorm_done:
-	ld	a, (ix + 9)
+	ld	a, b
 	jp	___ferrisce_f32_pack
 
 ; Shift [HL:C] right by B (at least 1), ORing lost bits into bit 0 of C.
@@ -136,11 +141,10 @@ ___ferrisce_f32_shr:
 	cp	a, 26
 	jr	nc, .Lshr_collapse
 	ld	(ix + 24), hl
-	ld	(ix + 27), 0
-.Lshr_byte:
-	ld	a, b
 	cp	a, 8
 	jr	c, .Lshr_bits
+	ld	(ix + 27), 0
+.Lshr_byte:
 	sub	a, 8
 	ld	b, a
 	ld	a, c
@@ -152,20 +156,26 @@ ___ferrisce_f32_shr:
 	ld	c, a
 	ld	hl, (ix + 25)
 	ld	(ix + 24), hl
-	jr	.Lshr_byte
+	ld	a, b
+	cp	a, 8
+	jr	nc, .Lshr_byte
 .Lshr_bits:
+	; A = B = bits left (0..7); the frame copy at ix+24 matches HL.
 	or	a, a
-	jr	z, .Lshr_done
+	ret	z
+	ld	b, a
+	ld	a, (ix + 26)
 .Lshr_bit:
-	srl	(ix + 26)
-	rr	(ix + 25)
-	rr	(ix + 24)
+	srl	a
+	rr	h
+	rr	l
 	rr	c
 	jr	nc, .Lshr_next
 	set	0, c
 .Lshr_next:
 	djnz	.Lshr_bit
-.Lshr_done:
+	ld	(ix + 24), hl
+	ld	(ix + 26), a
 	ld	hl, (ix + 24)
 	ret
 .Lshr_collapse:
@@ -305,13 +315,156 @@ ___ferrisce_f32_unpack:
 	.globl	___ferrisce_fsub
 ___ferrisce_fsub:
 	F32_ENTER
-	ld	a, (ix + 7)
+	ld	a, e
 	xor	a, 0x80
+	ld	e, a
 	ld	(ix + 7), a
+	ld	a, (ix + 3)
 	jr	.Ladd
 ___ferrisce_fadd:
 	F32_ENTER
 .Ladd:
+	; A = X top, BC = X low, E = Y top, HL = Y low, as in the frame. The
+	; fast path takes two normal numbers; anything else goes the general way.
+	ld	d, a
+	xor	a, e
+	and	a, 0x80
+	ld	(ix + 10), a		; nonzero: the magnitudes subtract
+	ld	a, e
+	and	a, 0x7f
+	ld	e, a			; |Y| top
+	ld	a, d
+	and	a, 0x7f			; |X| top
+	cp	a, e
+	jr	c, .Ladd_ybig
+	jr	nz, .Ladd_xbig
+	or	a, a
+	sbc	hl, bc
+	add	hl, bc			; carry: Y low < X low
+	jr	c, .Ladd_xbig
+.Ladd_ybig:
+	ld	d, a			; |X| top
+	ld	a, (ix + 7)
+	and	a, 0x80
+	ld	(ix + 8), a
+	ld	a, (ix + 6)
+	add	a, a
+	ld	a, e
+	adc	a, a			; exponent of Y, the larger
+	inc	a
+	jp	z, .Ladd_general
+	dec	a
+	ld	(ix + 9), a
+	ld	b, a
+	ld	a, (ix + 2)
+	add	a, a
+	ld	a, d
+	adc	a, a			; exponent of X
+	jp	z, .Ladd_general
+	ld	c, a
+	ld	a, b
+	sub	a, c
+	ld	b, a
+	set	7, (ix + 6)
+	set	7, (ix + 2)
+	ld	de, (ix + 4)
+	ld	hl, (ix + 0)
+	jr	.Ladd_align
+.Ladd_xbig:
+	ld	a, d
+	and	a, 0x80
+	ld	(ix + 8), a
+	ld	a, (ix + 2)
+	add	a, a
+	ld	a, d
+	adc	a, a			; exponent of X, the larger
+	inc	a
+	jp	z, .Ladd_general
+	dec	a
+	ld	(ix + 9), a
+	ld	b, a
+	ld	a, (ix + 6)
+	add	a, a
+	ld	a, e
+	adc	a, a			; exponent of Y
+	jp	z, .Ladd_general
+	ld	c, a
+	ld	a, b
+	sub	a, c
+	ld	b, a
+	set	7, (ix + 2)
+	set	7, (ix + 6)
+	ld	de, (ix + 0)
+	ld	hl, (ix + 4)
+.Ladd_align:
+	; DE = larger significand, HL = smaller, B = exponent difference (flags).
+	ld	c, 0
+	call	nz, ___ferrisce_f32_shr
+	ex	de, hl
+.Ladd_sum:
+	ld	a, (ix + 10)
+	or	a, a
+	jr	nz, .Ladd_sub
+	add	hl, de
+	jr	nc, .Ladd_pack
+	ld	(ix + 24), hl
+	rr	(ix + 26)
+	rr	(ix + 25)
+	rr	(ix + 24)
+	rr	c
+	jr	nc, .Ladd_carry_nosticky
+	set	0, c
+.Ladd_carry_nosticky:
+	ld	hl, (ix + 24)
+	ld	a, (ix + 9)
+	inc	a
+	ld	(ix + 9), a
+	inc	a
+	jp	z, ___ferrisce_f32_inf
+.Ladd_pack:
+	ld	a, (ix + 9)
+	jp	___ferrisce_f32_pack
+.Ladd_sub:
+	xor	a, a
+	sub	a, c
+	ld	c, a
+	sbc	hl, de
+	jr	nz, .Ladd_nonzero
+	or	a, a
+	jr	nz, .Ladd_nonzero
+	; Exact cancellation is +0 when rounding to nearest.
+	xor	a, a
+	ld	bc, 0
+	jp	___ferrisce_f32_ret
+.Ladd_nonzero:
+	ld	a, (ix + 9)
+	jp	___ferrisce_f32_normpack
+.Ladd_special:
+	ld	a, (ix + 2)
+	and	a, 0x7f
+	or	a, (ix + 1)
+	or	a, (ix + 0)
+	jp	nz, ___ferrisce_f32_nan_x
+	; X is infinite. Y can only be as large if it is the same infinity.
+	ld	a, e
+	cp	a, 0x7f
+	jr	nz, .Ladd_ret_x
+	ld	a, (ix + 6)
+	cp	a, 0x80
+	jr	nz, .Ladd_ret_x
+	ld	a, (ix + 5)
+	or	a, (ix + 4)
+	jr	nz, .Ladd_ret_x
+	ld	a, (ix + 10)
+	or	a, a
+	jp	nz, ___ferrisce_f32_qnan
+.Ladd_ret_x:
+	ld	bc, (ix + 0)
+	ld	a, (ix + 3)
+	jp	___ferrisce_f32_ret
+
+; Operands that are not both normal: the original general path.
+.Ladd_general:
 	; Order the operands so that |X| >= |Y| (X at ix+0, Y at ix+4).
 	ld	a, (ix + 3)
 	and	a, 0x7f
@@ -386,80 +539,22 @@ ___ferrisce_fadd:
 .Ladd_aligned:
 	ex	de, hl
 	ld	hl, (ix + 0)
-	ld	a, (ix + 10)
-	or	a, a
-	jr	nz, .Ladd_sub
-	add	hl, de
-	jr	nc, .Ladd_pack
-	ld	(ix + 24), hl
-	rr	(ix + 26)
-	rr	(ix + 25)
-	rr	(ix + 24)
-	rr	c
-	jr	nc, .Ladd_carry_nosticky
-	set	0, c
-.Ladd_carry_nosticky:
-	ld	hl, (ix + 24)
-	ld	a, (ix + 9)
-	inc	a
-	ld	(ix + 9), a
-	inc	a
-	jp	z, ___ferrisce_f32_inf
-.Ladd_pack:
-	ld	a, (ix + 9)
-	jp	___ferrisce_f32_pack
-.Ladd_sub:
-	xor	a, a
-	sub	a, c
-	ld	c, a
-	sbc	hl, de
-	jr	nz, .Ladd_nonzero
-	or	a, a
-	jr	nz, .Ladd_nonzero
-	; Exact cancellation is +0 when rounding to nearest.
-	xor	a, a
-	ld	bc, 0
-	jp	___ferrisce_f32_ret
-.Ladd_nonzero:
-	ld	a, (ix + 9)
-	jp	___ferrisce_f32_normpack
-.Ladd_special:
-	ld	a, (ix + 2)
-	and	a, 0x7f
-	or	a, (ix + 1)
-	or	a, (ix + 0)
-	jp	nz, ___ferrisce_f32_nan_x
-	; X is infinite. Y can only be as large if it is the same infinity.
-	ld	a, e
-	cp	a, 0x7f
-	jr	nz, .Ladd_ret_x
-	ld	a, (ix + 6)
-	cp	a, 0x80
-	jr	nz, .Ladd_ret_x
-	ld	a, (ix + 5)
-	or	a, (ix + 4)
-	jr	nz, .Ladd_ret_x
-	ld	a, (ix + 10)
-	or	a, a
-	jp	nz, ___ferrisce_f32_qnan
-.Ladd_ret_x:
-	ld	bc, (ix + 0)
-	ld	a, (ix + 3)
-	jp	___ferrisce_f32_ret
+	jp	.Ladd_sum
 
 ; ---------------------------------------------------------------- fmul
 	.section	.text.___ferrisce_fmul,"ax",@progbits
 	.globl	___ferrisce_fmul
 ___ferrisce_fmul:
 	F32_ENTER
-	ld	a, (ix + 3)
-	xor	a, (ix + 7)
+	; A = X top, E = Y top (also in the frame).
+	ld	d, a
+	xor	a, e
 	and	a, 0x80
 	ld	(ix + 8), a
 	; Fast path: both exponents in 1..254.
 	ld	a, (ix + 2)
 	add	a, a
-	ld	a, (ix + 3)
+	ld	a, d
 	adc	a, a
 	ld	d, a
 	dec	a
@@ -467,16 +562,32 @@ ___ferrisce_fmul:
 	jp	nc, .Lmul_slow
 	ld	a, (ix + 6)
 	add	a, a
-	ld	a, (ix + 7)
+	ld	a, e
 	adc	a, a
 	ld	e, a
 	dec	a
 	cp	a, 0xfe
 	jp	nc, .Lmul_slow
+	; Only bytes 0..2 of each significand are read below.
 	set	7, (ix + 2)
-	ld	(ix + 3), 0
 	set	7, (ix + 6)
-	ld	(ix + 7), 0
+	; Exponent d + e - 127, in 8 bits when it lands in 0..255.
+	ld	a, d
+	add	a, e
+	jr	c, .Lmul_ehigh
+	sub	a, 127
+	jr	nc, .Lmul_estore
+	jr	.Lmul_ewide
+.Lmul_ehigh:
+	cp	a, 127
+	jr	nc, .Lmul_ewide
+	add	a, 129
+.Lmul_estore:
+	ld	hl, 0
+	ld	l, a
+	ld	(ix + 9), hl
+	jr	.Lmul_core
+.Lmul_ewide:
 	ld	hl, 0
 	ld	l, d
 	ld	bc, 0
@@ -486,49 +597,53 @@ ___ferrisce_fmul:
 	add	hl, de
 	ld	(ix + 9), hl
 .Lmul_core:
+	; Column sums of the byte products go to ix+12..18. X's bytes stay
+	; in D, E and A.
 	ld	hl, 0
-	ld	(ix + 15), hl
 	ld	(ix + 16), hl
-	ld	b, (ix + 0)
+	ld	d, (ix + 0)
+	ld	e, (ix + 1)
+	ld	a, (ix + 2)
+	ld	b, d
 	ld	c, (ix + 4)
 	mlt	bc
-	ld	(ix + 12), bc
-	ld	hl, (ix + 13)
-	ld	b, (ix + 1)
+	ld	(ix + 12), c
+	ld	l, b
+	ld	b, e
 	ld	c, (ix + 4)
 	mlt	bc
 	add	hl, bc
-	ld	b, (ix + 0)
+	ld	b, d
 	ld	c, (ix + 5)
 	mlt	bc
 	add	hl, bc
 	ld	(ix + 13), hl
 	ld	hl, (ix + 14)
-	ld	b, (ix + 2)
+	ld	b, a
 	ld	c, (ix + 4)
 	mlt	bc
 	add	hl, bc
-	ld	b, (ix + 1)
+	ld	b, e
 	ld	c, (ix + 5)
 	mlt	bc
 	add	hl, bc
-	ld	b, (ix + 0)
+	ld	b, d
 	ld	c, (ix + 6)
 	mlt	bc
 	add	hl, bc
 	ld	(ix + 14), hl
 	ld	hl, (ix + 15)
-	ld	b, (ix + 2)
+	ld	b, a
 	ld	c, (ix + 5)
 	mlt	bc
 	add	hl, bc
-	ld	b, (ix + 1)
+	ld	b, e
 	ld	c, (ix + 6)
 	mlt	bc
 	add	hl, bc
 	ld	(ix + 15), hl
 	ld	hl, (ix + 16)
-	ld	b, (ix + 2)
+	ld	b, a
 	ld	c, (ix + 6)
 	mlt	bc
 	add	hl, bc
@@ -542,6 +657,27 @@ ___ferrisce_fmul:
 	or	a, 1
 .Lmul_nosticky:
 	ld	c, a
+	; Exponents 1..254 (the usual case) pack directly.
+	ld	a, (ix + 10)
+	or	a, a
+	jr	nz, .Lmul_finish
+	ld	a, (ix + 9)
+	bit	7, (ix + 17)
+	jr	nz, .Lmul_top8
+	or	a, a
+	jr	z, .Lmul_finish
+	cp	a, 255
+	jr	z, .Lmul_finish
+	sla	c
+	adc	hl, hl
+	jp	___ferrisce_f32_pack
+.Lmul_top8:
+	inc	a
+	jr	z, .Lmul_finish
+	cp	a, 255
+	jp	z, ___ferrisce_f32_inf
+	jp	___ferrisce_f32_pack
+.Lmul_finish:
 	ld	de, (ix + 9)
 	bit	7, (ix + 17)
 	jr	nz, .Lmul_top
@@ -861,90 +997,91 @@ ___ferrisce_fneg:
 ; Returns in C: 0 equal, 1 greater, 2 less, 3 unordered (see
 ; Z80LegalizerInfo.cpp). Preserves everything else, including A and B.
 ___ferrisce_fcmp32:
-	push	ix
 	push	hl
 	push	de
-	push	bc
 	push	af
-	ld	ix, -8
-	add	ix, sp
-	ld	sp, ix
-	ld	(ix + 0), bc
-	ld	(ix + 3), a
-	ld	(ix + 4), hl
-	ld	(ix + 7), e
-	ld	de, 0x800001
+	push	bc
+	ld	d, a
+	; A NaN has all exponent bits set and a nonzero fraction: |top| = 0x7f
+	; and low 24 bits above 0x800000.
 	and	a, 0x7f
 	cp	a, 0x7f
-	jr	nz, .Lcmp_a_ok
-	ld	hl, (ix + 0)
-	or	a, a
-	sbc	hl, de
-	jr	nc, .Lcmp_unord
+	jr	z, .Lcmp_a_top
 .Lcmp_a_ok:
-	ld	a, (ix + 7)
+	ld	a, e
 	and	a, 0x7f
 	cp	a, 0x7f
-	jr	nz, .Lcmp_b_ok
-	ld	hl, (ix + 4)
-	or	a, a
-	sbc	hl, de
-	jr	nc, .Lcmp_unord
+	jr	z, .Lcmp_b_top
 .Lcmp_b_ok:
-	ld	a, (ix + 3)
-	or	a, (ix + 7)
-	and	a, 0x7f
-	or	a, (ix + 0)
-	or	a, (ix + 1)
-	or	a, (ix + 2)
-	or	a, (ix + 4)
-	or	a, (ix + 5)
-	or	a, (ix + 6)
-	jr	z, .Lcmp_eq
-	ld	a, (ix + 3)
-	xor	a, (ix + 7)
+	ld	a, d
+	xor	a, e
 	jp	m, .Lcmp_signs
-	ld	a, (ix + 3)
-	cp	a, (ix + 7)
+	; Same sign: compare the bit patterns.
+	ld	a, d
+	cp	a, e
 	jr	nz, .Lcmp_ordered
-	ld	hl, (ix + 0)
-	ld	de, (ix + 4)
 	or	a, a
-	sbc	hl, de
+	sbc	hl, bc
 	jr	z, .Lcmp_eq
+	ccf
 .Lcmp_ordered:
 	; Carry: the bit pattern of a is below b's.
-	ld	c, 1
+	ld	a, 1
 	jr	nc, .Lcmp_sign
-	ld	c, 2
+	inc	a
 .Lcmp_sign:
-	bit	7, (ix + 3)
+	bit	7, d
 	jr	z, .Lcmp_done
-	ld	a, c
 	xor	a, 3
-	ld	c, a
 	jr	.Lcmp_done
 .Lcmp_signs:
-	ld	c, 1
-	bit	7, (ix + 3)
-	jr	z, .Lcmp_done
-	ld	c, 2
+	; Opposite signs: equal only for +0 and -0.
+	ld	a, d
+	or	a, e
+	add	a, a
+	jr	nz, .Lcmp_ne
+	ld	de, 0
+	or	a, a
+	sbc	hl, de
+	jr	nz, .Lcmp_ne
+	sbc	hl, bc
+	jr	z, .Lcmp_eq
+.Lcmp_ne:
+	; Reload a's top byte (pushed A, above the saved BC): D was reused.
+	ld	hl, 4
+	add	hl, sp
+	ld	a, (hl)
+	rla
+	ld	a, 1
+	jr	nc, .Lcmp_done
+	inc	a
 	jr	.Lcmp_done
+.Lcmp_a_top:
+	push	hl
+	ld	hl, 0x800000
+	or	a, a
+	sbc	hl, bc
+	pop	hl
+	jr	c, .Lcmp_unord
+	jr	.Lcmp_a_ok
+.Lcmp_b_top:
+	push	de
+	ld	de, 0x800001
+	or	a, a
+	sbc	hl, de
+	add	hl, de
+	pop	de
+	jr	nc, .Lcmp_unord
+	jr	.Lcmp_b_ok
 .Lcmp_eq:
-	ld	c, 0
+	xor	a, a
 	jr	.Lcmp_done
 .Lcmp_unord:
-	ld	c, 3
+	ld	a, 3
 .Lcmp_done:
-	ld	hl, 8
-	add	hl, sp
-	ld	sp, hl
-	ld	hl, 3
-	add	hl, sp
-	ld	(hl), c
-	pop	af
 	pop	bc
+	ld	c, a
+	pop	af
 	pop	de
 	pop	hl
-	pop	ix
 	ret

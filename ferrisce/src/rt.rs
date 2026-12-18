@@ -31,6 +31,10 @@ extern "C" {
     fn os_ClrLCDFull();
     fn ferrisce_exit(status: u8) -> u8;
     fn exit(code: core::ffi::c_int) -> !;
+    // compiler/rt/trap.s
+    fn __ferrisce_trap_console(pc: usize);
+    #[cfg(not(ferrisce_panic_exit))]
+    fn __ferrisce_trap_screen();
 }
 
 /// Exit status reported to `cargo ce test` after a panic or trap.
@@ -45,12 +49,6 @@ static mut CLEANUP: [Option<unsafe extern "C" fn()>; 2] = [None, None];
 pub(crate) fn on_fatal(slot: usize, restore: Option<unsafe extern "C" fn()>) {
     // SAFETY: single-threaded; the table is only read by fatal().
     unsafe { CLEANUP[slot] = restore }
-}
-
-fn hex6(value: usize, out: &mut [u8; 6]) {
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = b"0123456789ABCDEF"[(value >> (20 - 4 * i)) & 15];
-    }
 }
 
 fn decimal(mut value: u32, out: &mut [u8; 10]) -> &[u8] {
@@ -71,66 +69,53 @@ fn decimal(mut value: u32, out: &mut [u8; 10]) -> &[u8] {
 #[inline(never)]
 #[cold]
 pub fn fatal(location: Option<&core::panic::Location>, pc: usize) -> ! {
-    use crate::console::{flush, write};
-    let mut hex = [0u8; 6];
-    let mut digits = [0u8; 10];
-    hex6(pc, &mut hex);
-    write(b"FERRISCE-PANIC ");
+    // Traps (the usual case) are reported by compiler/rt/trap.s; the
+    // FERRISCE-DONE line ends the wait of a ferrisce::testing run in CEmu.
     match location {
         Some(at) => {
+            use crate::console::{flush, write};
+            let mut digits = [0u8; 10];
+            write(b"FERRISCE-PANIC ");
             write(at.file().as_bytes());
             write(b":");
             write(decimal(at.line(), &mut digits));
+            write(b"\nFERRISCE-DONE panic\n");
+            flush();
         }
-        None => {
-            write(b"trap at ");
-            write(&hex);
-        }
+        None => unsafe { __ferrisce_trap_console(pc) },
     }
-    write(b"\n");
-    flush();
-    // Ends the wait of a ferrisce::testing run in CEmu.
-    write(b"FERRISCE-DONE panic\n");
-    flush();
     unsafe {
         for restore in (*core::ptr::addr_of!(CLEANUP)).iter().flatten() {
             restore();
         }
     }
     #[cfg(not(ferrisce_panic_exit))]
-    screen(location, &hex, &mut digits);
+    match location {
+        Some(at) => screen(at),
+        None => unsafe { __ferrisce_trap_screen() },
+    }
     unsafe {
         ferrisce_exit(PANIC_STATUS);
         exit(1)
     }
 }
 
-/// The panic screen; [package.metadata.ferrisce] panic = "exit" leaves it out.
+/// The panic screen for a source location; trap.s draws the one for traps.
+/// [package.metadata.ferrisce] panic = "exit" leaves both out.
 #[cfg(not(ferrisce_panic_exit))]
-fn screen(location: Option<&core::panic::Location>, hex: &[u8; 6], digits: &mut [u8; 10]) {
+fn screen(at: &core::panic::Location) {
     use crate::os;
     // The launcher may have drawn outside the home screen's text area.
     unsafe { os_ClrLCDFull() };
     os::clear_home();
     os::print("Rust panic");
     os::new_line();
-    match location {
-        Some(at) => {
-            // Keep the end of long paths: the home screen is 26 columns.
-            let file = at.file().as_bytes();
-            os::print_bytes(&file[file.len().saturating_sub(26)..]);
-            os::new_line();
-            os::print("line ");
-            os::print_bytes(decimal(at.line(), digits));
-        }
-        None => {
-            os::print("trap at ");
-            os::print_bytes(hex);
-            os::new_line();
-            os::print("cargo ce where ");
-            os::print_bytes(hex);
-        }
-    }
+    // Keep the end of long paths: the home screen is 26 columns.
+    let file = at.file().as_bytes();
+    os::print_bytes(&file[file.len().saturating_sub(26)..]);
+    os::new_line();
+    os::print("line ");
+    os::print_bytes(decimal(at.line(), &mut [0u8; 10]));
     os::new_line();
     os::new_line();
     os::print("Press any key");

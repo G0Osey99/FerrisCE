@@ -28,13 +28,20 @@ static StringRef singleChunk(Value *Ptr, uint64_t N) {
   return Bytes->getAsString();
 }
 
-// Before LTO, the SDK print entry still has both arguments. Replace exactly
-// one chunk of constant non-NUL bytes with the same TI-OS call as os::flush.
-// GlobalDCE can then discard the chunking loop if no dynamic callers remain.
+// Before LTO, the SDK print entry still has both arguments. Replace a
+// constant run of up to 32 non-NUL bytes with one os_PutStrFull call on a
+// NUL-terminated copy; the linker drops the byte loop if nothing else uses it.
 static void printLiterals(Module &M) {
+  // The entry is compiler/rt/print.s, so it is only declared here.
   Function *Print = M.getFunction("__ferrisce_print_str");
-  Function *Put = M.getFunction("os_PutStrFull");
-  if (!Print || Print->isDeclaration() || !Put || Put->arg_size() != 1 ||
+  if (!Print || Print->use_empty())
+    return;
+  LLVMContext &C = M.getContext();
+  FunctionCallee PutFn = M.getOrInsertFunction(
+      "os_PutStrFull", FunctionType::get(IntegerType::get(C, 24),
+                                         {PointerType::get(C, 0)}, false));
+  auto *Put = dyn_cast<Function>(PutFn.getCallee());
+  if (!Put || Put->arg_size() != 1 ||
       !Put->getArg(0)->getType()->isPointerTy())
     return;
   for (User *U : make_early_inc_range(Print->users())) {

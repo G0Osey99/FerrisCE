@@ -25,8 +25,8 @@ SUITE = ROOT / "benchmarks"
 CASES = ("sort", "strings", "fixed", "physics", "physics-tios", "graphics")
 # Rust / C cycle ratios measured when each case was added, plus about 5%.
 # They guard against regressions; lower them as the compiler improves.
-BUDGET = {"sort": 1.18, "strings": 0.96, "fixed": 1.03, "physics": 1.28, "physics-tios": 0.87,
-          "graphics": 1.06}
+BUDGET = {"sort": 1.17, "strings": 0.96, "fixed": 1.03, "physics": 1.00, "physics-tios": 0.87,
+          "graphics": 1.05}
 
 
 def build(tmp, case):

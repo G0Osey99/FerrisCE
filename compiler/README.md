@@ -58,7 +58,7 @@ byte uses a padded block with the original pointer stored before the payload.
 
 The pre-LTO pass replaces SDK prints of complete, constant, nonempty
 strings up to 32 bytes with a direct TI-OS call. Embedded zeroes, longer
-strings and dynamic data keep the normal chunking logic. The post-LTO
+strings and dynamic data go through the byte loop in [rt/print.s](rt/print.s). The post-LTO
 pass counts down in a byte for private zero-based unit-step loops with
 an exclusive bound up to 255. It also shares the length test of guarded
 single-block 24-bit reductions with one escaping accumulator. Each pass
@@ -106,6 +106,8 @@ Each of these was found by the device or coverage tests:
 | Bounds checks the optimizer cannot remove | A check on `a[j - gap]` in a down-counting loop, or on an index the same function already used on a fixed-size global | ce-opt removes a check when a dominating access, guard or loop-entry test proves the index is in range |
 | Frame slots placed in creation order | Hot scalars beyond IX's ±127 reach cost a six-instruction sequence per access | `Z80FrameLowering::orderFrameObjects` puts the most-used slots (weighted by loop depth) nearest IX; a `TargetFrameLowering::allocateLocalStackBlockLast` hook in PrologEpilogInserter places large local arrays after them |
 | Rotated loops with an inferred 32-bit counter | The CRC-8 loop used 32-bit compare and add helpers once loops were rotated | ce-opt narrows a private counter in a bottom-tested loop to an 8-bit down count |
+| InstCombine widens a byte shift that feeds an index (`(b >> 4) as usize`) | A 24-bit `__ishru` call, pulling a 65-byte helper into programs that only shift bytes | Pre-legalizer combine `narrow_lshr_zext`: shift the byte, then zero-extend |
+| No `isLegalAddressingMode` for Z80 | Loop strength reduction kept an extra pointer live in sort's inner loop | A global plus a doubled index counts as one address (`ld de, sym; add hl, hl; add hl, de`) |
 | Scratch push in frame index elimination | `-verify-machineinstrs` rejected a push of a register that was not live | Mark the push `undef` when nothing later reads the register |
 | Empty register-only helper frame inside an outgoing call | Machine verifier rejected nested frame markers during argument legalization | Omit the redundant inner setup and teardown after confirming all stack adjustments are zero |
 

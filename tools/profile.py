@@ -8,6 +8,7 @@ instruction to its address. Calls into TI-OS ROM count against the calling
 instruction. Prints cycles by function, then the hottest instructions with
 their disassembly. Needs FERRISCE_ROM and FERRISCE_CEMU (source env.sh).
 """
+import bisect
 import collections
 import os
 import re
@@ -104,13 +105,27 @@ def profile(program, name, function="workload", settle_ms=8000):
     return rows, map_text
 
 
+def by_instruction(rows, asm):
+    """Merge rows into instructions. CEmu's execution breakpoints fire for each
+    byte an instruction fetches, so its cycles are spread over its addresses;
+    the count is that of its first byte."""
+    starts = sorted(asm)
+    merged = {}
+    for pc, n, c in rows:
+        i = bisect.bisect_right(starts, pc) - 1
+        start = starts[i] if i >= 0 and pc - starts[i] < 6 else pc
+        count, cycles = merged.get(start, (0, 0))
+        merged[start] = (n if pc == start else count, cycles + c)
+    return [(pc, n, c) for pc, (n, c) in merged.items()]
+
+
 def listing(program, rows, map_text, function):
     """Annotated disassembly of one function: cycles and count per instruction."""
     spans, syms = functions(map_text)
     names = {function, device.demangle(function)}
     span = next((lo, hi) for lo, hi, name in spans if name in names or name.endswith("::" + function))
     asm = disassemble(program, [span])
-    data = {pc: (n, c) for pc, n, c in rows}
+    data = {pc: (n, c) for pc, n, c in by_instruction([r for r in rows if span[0] <= r[0] < span[1]], asm)}
     for pc in sorted(asm):
         n, c = data.get(pc, (0, 0))
         print(f"{pc:06X} {c:>10,} x{n:<7} {asm[pc]}")
@@ -131,7 +146,7 @@ def report(program, rows, map_text, top=40):
                and not any(lo <= a < hi for lo, hi in starts)]
     asm = disassemble(program, starts)
     print()
-    for pc, n, c in sorted(rows, key=lambda r: -r[2])[:top]:
+    for pc, n, c in sorted(by_instruction(rows, asm), key=lambda r: -r[2])[:top]:
         print(f"{pc:06X} {c:>11,} {100 * c / total:5.1f}% x{n:<8} {asm.get(pc, '?'):<28} {owner(pc, spans, syms)}")
 
 

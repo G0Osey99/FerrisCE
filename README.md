@@ -240,10 +240,11 @@ zero and subnormals behave as on a PC, and results are correctly rounded.
 The TI-OS f32 routines that CEdev C uses are not (no NaN or infinity, flushed
 subnormals, `-0.0 != 0.0`), so FerrisCE replaces them with its own
 f32 routines in eZ80 assembly ([compiler/rt/ferrisce_f32.s](compiler/rt/ferrisce_f32.s)),
-checked bit for bit against the host on 26,000 random operations. They run at
-1.1–2.0× the TI-OS routines' cycles per operation (1.4× on a mixed kernel; see
-[BENCHMARKS.md](BENCHMARKS.md)). To use the TI-OS routines instead, which
-makes the physics benchmark 0.83× C rather than 1.22×, add
+checked bit for bit against the host on 26,000 random operations. They take
+1.05–1.5× the TI-OS routines' cycles per operation (1.16× on a mixed kernel;
+see [BENCHMARKS.md](BENCHMARKS.md)), and the physics benchmark runs at 0.95×
+CEdev C with them. To use the TI-OS routines instead, which
+makes the physics benchmark 0.83× C, add
 `float = "ti-os"` under `[package.metadata.ferrisce]` in Cargo.toml (or
 build with `FERRISCE_FAST_F32=1`). f64 uses CEdev's Berkeley SoftFloat. Float formatting and parsing
 add roughly 50 KiB of code and tables.
