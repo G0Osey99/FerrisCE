@@ -1,0 +1,1050 @@
+diff --git a/compiler/rustc_abi/src/lib.rs b/compiler/rustc_abi/src/lib.rs
+index fa7c98a..0467069 100644
+--- a/compiler/rustc_abi/src/lib.rs
++++ b/compiler/rustc_abi/src/lib.rs
+@@ -350,6 +350,7 @@ impl TargetDataLayout {
+     pub fn obj_size_bound(&self) -> u64 {
+         match self.pointer_size.bits() {
+             16 => 1 << 15,
++            24 => 1 << 23,
+             32 => 1 << 31,
+             64 => 1 << 61,
+             bits => panic!("obj_size_bound: unknown pointer bit size {bits}"),
+@@ -361,6 +362,7 @@ impl TargetDataLayout {
+         use Integer::*;
+         match self.pointer_size.bits() {
+             16 => I16,
++            24 => I24,
+             32 => I32,
+             64 => I64,
+             bits => panic!("ptr_sized_integer: unknown pointer bit size {bits}"),
+@@ -825,6 +827,7 @@ impl AbiAndPrefAlign {
+ pub enum Integer {
+     I8,
+     I16,
++    I24,
+     I32,
+     I64,
+     I128,
+@@ -836,6 +839,7 @@ impl Integer {
+         match self {
+             I8 => "i8",
+             I16 => "i16",
++            I24 => "isize",
+             I32 => "i32",
+             I64 => "i64",
+             I128 => "i128",
+@@ -847,6 +851,7 @@ impl Integer {
+         match self {
+             I8 => "u8",
+             I16 => "u16",
++            I24 => "usize",
+             I32 => "u32",
+             I64 => "u64",
+             I128 => "u128",
+@@ -859,6 +864,7 @@ impl Integer {
+         match self {
+             I8 => Size::from_bytes(1),
+             I16 => Size::from_bytes(2),
++            I24 => Size::from_bytes(3),
+             I32 => Size::from_bytes(4),
+             I64 => Size::from_bytes(8),
+             I128 => Size::from_bytes(16),
+@@ -882,6 +888,7 @@ impl Integer {
+         match self {
+             I8 => dl.i8_align,
+             I16 => dl.i16_align,
++            I24 => dl.pointer_align,
+             I32 => dl.i32_align,
+             I64 => dl.i64_align,
+             I128 => dl.i128_align,
+@@ -895,6 +902,7 @@ impl Integer {
+         match self {
+             I8 => i8::MAX as i128,
+             I16 => i16::MAX as i128,
++            I24 => (1 << 23) - 1,
+             I32 => i32::MAX as i128,
+             I64 => i64::MAX as i128,
+             I128 => i128::MAX,
+@@ -958,6 +966,7 @@ impl Integer {
+         match size.bits() {
+             8 => Ok(Integer::I8),
+             16 => Ok(Integer::I16),
++            24 => Ok(Integer::I24),
+             32 => Ok(Integer::I32),
+             64 => Ok(Integer::I64),
+             128 => Ok(Integer::I128),
+diff --git a/compiler/rustc_codegen_llvm/src/allocator.rs b/compiler/rustc_codegen_llvm/src/allocator.rs
+index 89f5305..dd932bd 100644
+--- a/compiler/rustc_codegen_llvm/src/allocator.rs
++++ b/compiler/rustc_codegen_llvm/src/allocator.rs
+@@ -22,6 +22,7 @@ pub(crate) unsafe fn codegen(
+     let usize = unsafe {
+         match tcx.sess.target.pointer_width {
+             16 => llvm::LLVMInt16TypeInContext(llcx),
++            24 => llvm::LLVMIntTypeInContext(llcx, 24),
+             32 => llvm::LLVMInt32TypeInContext(llcx),
+             64 => llvm::LLVMInt64TypeInContext(llcx),
+             tws => bug!("Unsupported target word size for int: {}", tws),
+diff --git a/compiler/rustc_codegen_llvm/src/asm.rs b/compiler/rustc_codegen_llvm/src/asm.rs
+index 298cac2..60172a1 100644
+--- a/compiler/rustc_codegen_llvm/src/asm.rs
++++ b/compiler/rustc_codegen_llvm/src/asm.rs
+@@ -890,6 +890,7 @@ fn llvm_asm_scalar_type<'ll>(cx: &CodegenCx<'ll, '_>, scalar: Scalar) -> &'ll Ty
+     match scalar.primitive() {
+         Primitive::Int(Integer::I8, _) => cx.type_i8(),
+         Primitive::Int(Integer::I16, _) => cx.type_i16(),
++        Primitive::Int(Integer::I24, _) => cx.type_isize(),
+         Primitive::Int(Integer::I32, _) => cx.type_i32(),
+         Primitive::Int(Integer::I64, _) => cx.type_i64(),
+         Primitive::Float(Float::F16) => cx.type_f16(),
+diff --git a/compiler/rustc_codegen_llvm/src/builder.rs b/compiler/rustc_codegen_llvm/src/builder.rs
+index dbf5298..1cb6bc2 100644
+--- a/compiler/rustc_codegen_llvm/src/builder.rs
++++ b/compiler/rustc_codegen_llvm/src/builder.rs
+@@ -348,12 +348,14 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
+             OverflowOp::Add => match new_kind {
+                 Int(I8) => "llvm.sadd.with.overflow.i8",
+                 Int(I16) => "llvm.sadd.with.overflow.i16",
++                Int(Isize) => "llvm.sadd.with.overflow.i24",
+                 Int(I32) => "llvm.sadd.with.overflow.i32",
+                 Int(I64) => "llvm.sadd.with.overflow.i64",
+                 Int(I128) => "llvm.sadd.with.overflow.i128",
+ 
+                 Uint(U8) => "llvm.uadd.with.overflow.i8",
+                 Uint(U16) => "llvm.uadd.with.overflow.i16",
++                Uint(Usize) => "llvm.uadd.with.overflow.i24",
+                 Uint(U32) => "llvm.uadd.with.overflow.i32",
+                 Uint(U64) => "llvm.uadd.with.overflow.i64",
+                 Uint(U128) => "llvm.uadd.with.overflow.i128",
+@@ -363,6 +365,7 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
+             OverflowOp::Sub => match new_kind {
+                 Int(I8) => "llvm.ssub.with.overflow.i8",
+                 Int(I16) => "llvm.ssub.with.overflow.i16",
++                Int(Isize) => "llvm.ssub.with.overflow.i24",
+                 Int(I32) => "llvm.ssub.with.overflow.i32",
+                 Int(I64) => "llvm.ssub.with.overflow.i64",
+                 Int(I128) => "llvm.ssub.with.overflow.i128",
+@@ -381,12 +384,14 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
+             OverflowOp::Mul => match new_kind {
+                 Int(I8) => "llvm.smul.with.overflow.i8",
+                 Int(I16) => "llvm.smul.with.overflow.i16",
++                Int(Isize) => "llvm.smul.with.overflow.i24",
+                 Int(I32) => "llvm.smul.with.overflow.i32",
+                 Int(I64) => "llvm.smul.with.overflow.i64",
+                 Int(I128) => "llvm.smul.with.overflow.i128",
+ 
+                 Uint(U8) => "llvm.umul.with.overflow.i8",
+                 Uint(U16) => "llvm.umul.with.overflow.i16",
++                Uint(Usize) => "llvm.umul.with.overflow.i24",
+                 Uint(U32) => "llvm.umul.with.overflow.i32",
+                 Uint(U64) => "llvm.umul.with.overflow.i64",
+                 Uint(U128) => "llvm.umul.with.overflow.i128",
+diff --git a/compiler/rustc_codegen_llvm/src/context.rs b/compiler/rustc_codegen_llvm/src/context.rs
+index c836dd5..fac036f 100644
+--- a/compiler/rustc_codegen_llvm/src/context.rs
++++ b/compiler/rustc_codegen_llvm/src/context.rs
+@@ -805,22 +805,26 @@ impl<'ll> CodegenCx<'ll, '_> {
+ 
+         ifn!("llvm.fptosi.sat.i8.f32", fn(t_f32) -> t_i8);
+         ifn!("llvm.fptosi.sat.i16.f32", fn(t_f32) -> t_i16);
++        ifn!("llvm.fptosi.sat.i24.f32", fn(t_f32) -> t_isize);
+         ifn!("llvm.fptosi.sat.i32.f32", fn(t_f32) -> t_i32);
+         ifn!("llvm.fptosi.sat.i64.f32", fn(t_f32) -> t_i64);
+         ifn!("llvm.fptosi.sat.i128.f32", fn(t_f32) -> t_i128);
+         ifn!("llvm.fptosi.sat.i8.f64", fn(t_f64) -> t_i8);
+         ifn!("llvm.fptosi.sat.i16.f64", fn(t_f64) -> t_i16);
++        ifn!("llvm.fptosi.sat.i24.f64", fn(t_f64) -> t_isize);
+         ifn!("llvm.fptosi.sat.i32.f64", fn(t_f64) -> t_i32);
+         ifn!("llvm.fptosi.sat.i64.f64", fn(t_f64) -> t_i64);
+         ifn!("llvm.fptosi.sat.i128.f64", fn(t_f64) -> t_i128);
+ 
+         ifn!("llvm.fptoui.sat.i8.f32", fn(t_f32) -> t_i8);
+         ifn!("llvm.fptoui.sat.i16.f32", fn(t_f32) -> t_i16);
++        ifn!("llvm.fptoui.sat.i24.f32", fn(t_f32) -> t_isize);
+         ifn!("llvm.fptoui.sat.i32.f32", fn(t_f32) -> t_i32);
+         ifn!("llvm.fptoui.sat.i64.f32", fn(t_f32) -> t_i64);
+         ifn!("llvm.fptoui.sat.i128.f32", fn(t_f32) -> t_i128);
+         ifn!("llvm.fptoui.sat.i8.f64", fn(t_f64) -> t_i8);
+         ifn!("llvm.fptoui.sat.i16.f64", fn(t_f64) -> t_i16);
++        ifn!("llvm.fptoui.sat.i24.f64", fn(t_f64) -> t_isize);
+         ifn!("llvm.fptoui.sat.i32.f64", fn(t_f64) -> t_i32);
+         ifn!("llvm.fptoui.sat.i64.f64", fn(t_f64) -> t_i64);
+         ifn!("llvm.fptoui.sat.i128.f64", fn(t_f64) -> t_i128);
+@@ -946,18 +950,21 @@ impl<'ll> CodegenCx<'ll, '_> {
+ 
+         ifn!("llvm.ctpop.i8", fn(t_i8) -> t_i8);
+         ifn!("llvm.ctpop.i16", fn(t_i16) -> t_i16);
++        ifn!("llvm.ctpop.i24", fn(t_isize) -> t_isize);
+         ifn!("llvm.ctpop.i32", fn(t_i32) -> t_i32);
+         ifn!("llvm.ctpop.i64", fn(t_i64) -> t_i64);
+         ifn!("llvm.ctpop.i128", fn(t_i128) -> t_i128);
+ 
+         ifn!("llvm.ctlz.i8", fn(t_i8, i1) -> t_i8);
+         ifn!("llvm.ctlz.i16", fn(t_i16, i1) -> t_i16);
++        ifn!("llvm.ctlz.i24", fn(t_isize, i1) -> t_isize);
+         ifn!("llvm.ctlz.i32", fn(t_i32, i1) -> t_i32);
+         ifn!("llvm.ctlz.i64", fn(t_i64, i1) -> t_i64);
+         ifn!("llvm.ctlz.i128", fn(t_i128, i1) -> t_i128);
+ 
+         ifn!("llvm.cttz.i8", fn(t_i8, i1) -> t_i8);
+         ifn!("llvm.cttz.i16", fn(t_i16, i1) -> t_i16);
++        ifn!("llvm.cttz.i24", fn(t_isize, i1) -> t_isize);
+         ifn!("llvm.cttz.i32", fn(t_i32, i1) -> t_i32);
+         ifn!("llvm.cttz.i64", fn(t_i64, i1) -> t_i64);
+         ifn!("llvm.cttz.i128", fn(t_i128, i1) -> t_i128);
+@@ -969,78 +976,91 @@ impl<'ll> CodegenCx<'ll, '_> {
+ 
+         ifn!("llvm.bitreverse.i8", fn(t_i8) -> t_i8);
+         ifn!("llvm.bitreverse.i16", fn(t_i16) -> t_i16);
++        ifn!("llvm.bitreverse.i24", fn(t_isize) -> t_isize);
+         ifn!("llvm.bitreverse.i32", fn(t_i32) -> t_i32);
+         ifn!("llvm.bitreverse.i64", fn(t_i64) -> t_i64);
+         ifn!("llvm.bitreverse.i128", fn(t_i128) -> t_i128);
+ 
+         ifn!("llvm.fshl.i8", fn(t_i8, t_i8, t_i8) -> t_i8);
+         ifn!("llvm.fshl.i16", fn(t_i16, t_i16, t_i16) -> t_i16);
++        ifn!("llvm.fshl.i24", fn(t_isize, t_isize, t_isize) -> t_isize);
+         ifn!("llvm.fshl.i32", fn(t_i32, t_i32, t_i32) -> t_i32);
+         ifn!("llvm.fshl.i64", fn(t_i64, t_i64, t_i64) -> t_i64);
+         ifn!("llvm.fshl.i128", fn(t_i128, t_i128, t_i128) -> t_i128);
+ 
+         ifn!("llvm.fshr.i8", fn(t_i8, t_i8, t_i8) -> t_i8);
+         ifn!("llvm.fshr.i16", fn(t_i16, t_i16, t_i16) -> t_i16);
++        ifn!("llvm.fshr.i24", fn(t_isize, t_isize, t_isize) -> t_isize);
+         ifn!("llvm.fshr.i32", fn(t_i32, t_i32, t_i32) -> t_i32);
+         ifn!("llvm.fshr.i64", fn(t_i64, t_i64, t_i64) -> t_i64);
+         ifn!("llvm.fshr.i128", fn(t_i128, t_i128, t_i128) -> t_i128);
+ 
+         ifn!("llvm.sadd.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.sadd.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.sadd.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.sadd.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.sadd.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.sadd.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.uadd.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.uadd.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.uadd.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.uadd.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.uadd.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.uadd.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.ssub.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.ssub.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.ssub.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.ssub.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.ssub.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.ssub.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.usub.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.usub.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.usub.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.usub.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.usub.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.usub.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.smul.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.smul.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.smul.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.smul.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.smul.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.smul.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.umul.with.overflow.i8", fn(t_i8, t_i8) -> mk_struct! {t_i8, i1});
+         ifn!("llvm.umul.with.overflow.i16", fn(t_i16, t_i16) -> mk_struct! {t_i16, i1});
++        ifn!("llvm.umul.with.overflow.i24", fn(t_isize, t_isize) -> mk_struct! {t_isize, i1});
+         ifn!("llvm.umul.with.overflow.i32", fn(t_i32, t_i32) -> mk_struct! {t_i32, i1});
+         ifn!("llvm.umul.with.overflow.i64", fn(t_i64, t_i64) -> mk_struct! {t_i64, i1});
+         ifn!("llvm.umul.with.overflow.i128", fn(t_i128, t_i128) -> mk_struct! {t_i128, i1});
+ 
+         ifn!("llvm.sadd.sat.i8", fn(t_i8, t_i8) -> t_i8);
+         ifn!("llvm.sadd.sat.i16", fn(t_i16, t_i16) -> t_i16);
++        ifn!("llvm.sadd.sat.i24", fn(t_isize, t_isize) -> t_isize);
+         ifn!("llvm.sadd.sat.i32", fn(t_i32, t_i32) -> t_i32);
+         ifn!("llvm.sadd.sat.i64", fn(t_i64, t_i64) -> t_i64);
+         ifn!("llvm.sadd.sat.i128", fn(t_i128, t_i128) -> t_i128);
+ 
+         ifn!("llvm.uadd.sat.i8", fn(t_i8, t_i8) -> t_i8);
+         ifn!("llvm.uadd.sat.i16", fn(t_i16, t_i16) -> t_i16);
++        ifn!("llvm.uadd.sat.i24", fn(t_isize, t_isize) -> t_isize);
+         ifn!("llvm.uadd.sat.i32", fn(t_i32, t_i32) -> t_i32);
+         ifn!("llvm.uadd.sat.i64", fn(t_i64, t_i64) -> t_i64);
+         ifn!("llvm.uadd.sat.i128", fn(t_i128, t_i128) -> t_i128);
+ 
+         ifn!("llvm.ssub.sat.i8", fn(t_i8, t_i8) -> t_i8);
+         ifn!("llvm.ssub.sat.i16", fn(t_i16, t_i16) -> t_i16);
++        ifn!("llvm.ssub.sat.i24", fn(t_isize, t_isize) -> t_isize);
+         ifn!("llvm.ssub.sat.i32", fn(t_i32, t_i32) -> t_i32);
+         ifn!("llvm.ssub.sat.i64", fn(t_i64, t_i64) -> t_i64);
+         ifn!("llvm.ssub.sat.i128", fn(t_i128, t_i128) -> t_i128);
+ 
+         ifn!("llvm.usub.sat.i8", fn(t_i8, t_i8) -> t_i8);
+         ifn!("llvm.usub.sat.i16", fn(t_i16, t_i16) -> t_i16);
++        ifn!("llvm.usub.sat.i24", fn(t_isize, t_isize) -> t_isize);
+         ifn!("llvm.usub.sat.i32", fn(t_i32, t_i32) -> t_i32);
+         ifn!("llvm.usub.sat.i64", fn(t_i64, t_i64) -> t_i64);
+         ifn!("llvm.usub.sat.i128", fn(t_i128, t_i128) -> t_i128);
+@@ -1055,6 +1075,7 @@ impl<'ll> CodegenCx<'ll, '_> {
+         ifn!("llvm.is.constant.i1", fn(i1) -> i1);
+         ifn!("llvm.is.constant.i8", fn(t_i8) -> i1);
+         ifn!("llvm.is.constant.i16", fn(t_i16) -> i1);
++        ifn!("llvm.is.constant.i24", fn(t_isize) -> i1);
+         ifn!("llvm.is.constant.i32", fn(t_i32) -> i1);
+         ifn!("llvm.is.constant.i64", fn(t_i64) -> i1);
+         ifn!("llvm.is.constant.i128", fn(t_i128) -> i1);
+diff --git a/compiler/rustc_codegen_llvm/src/intrinsic.rs b/compiler/rustc_codegen_llvm/src/intrinsic.rs
+index bfe623e..e2edb12 100644
+--- a/compiler/rustc_codegen_llvm/src/intrinsic.rs
++++ b/compiler/rustc_codegen_llvm/src/intrinsic.rs
+@@ -1589,13 +1589,13 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+                 "v{}i{}",
+                 vec_len,
+                 // Normalize to prevent crash if v: IntTy::Isize
+-                v.normalize(bx.target_spec().pointer_width).bit_width().unwrap()
++                v.bit_width().unwrap_or(u64::from(bx.target_spec().pointer_width))
+             ),
+             ty::Uint(v) => format!(
+                 "v{}i{}",
+                 vec_len,
+                 // Normalize to prevent crash if v: UIntTy::Usize
+-                v.normalize(bx.target_spec().pointer_width).bit_width().unwrap()
++                v.bit_width().unwrap_or(u64::from(bx.target_spec().pointer_width))
+             ),
+             ty::Float(v) => format!("v{}f{}", vec_len, v.bit_width()),
+             ty::RawPtr(_, _) => format!("v{}p0", vec_len),
+@@ -2302,11 +2302,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+             // disallowed before here, so this unwrap is safe.
+             ty::Int(i) => (
+                 Style::Int(Signed),
+-                i.normalize(bx.tcx().sess.target.pointer_width).bit_width().unwrap(),
++                i.bit_width().unwrap_or(u64::from(bx.tcx().sess.target.pointer_width)),
+             ),
+             ty::Uint(u) => (
+                 Style::Int(Unsigned),
+-                u.normalize(bx.tcx().sess.target.pointer_width).bit_width().unwrap(),
++                u.bit_width().unwrap_or(u64::from(bx.tcx().sess.target.pointer_width)),
+             ),
+             ty::Float(f) => (Style::Float, f.bit_width()),
+             _ => (Style::Unsupported, 0),
+@@ -2314,11 +2314,11 @@ fn generic_simd_intrinsic<'ll, 'tcx>(
+         let (out_style, out_width) = match out_elem.kind() {
+             ty::Int(i) => (
+                 Style::Int(Signed),
+-                i.normalize(bx.tcx().sess.target.pointer_width).bit_width().unwrap(),
++                i.bit_width().unwrap_or(u64::from(bx.tcx().sess.target.pointer_width)),
+             ),
+             ty::Uint(u) => (
+                 Style::Int(Unsigned),
+-                u.normalize(bx.tcx().sess.target.pointer_width).bit_width().unwrap(),
++                u.bit_width().unwrap_or(u64::from(bx.tcx().sess.target.pointer_width)),
+             ),
+             ty::Float(f) => (Style::Float, f.bit_width()),
+             _ => (Style::Unsupported, 0),
+diff --git a/compiler/rustc_codegen_ssa/src/base.rs b/compiler/rustc_codegen_ssa/src/base.rs
+index d91c0f0..47b1795 100644
+--- a/compiler/rustc_codegen_ssa/src/base.rs
++++ b/compiler/rustc_codegen_ssa/src/base.rs
+@@ -350,7 +350,13 @@ pub(crate) fn build_shift_expr_rhs<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>>(
+ 
+     let mask = common::shift_mask_val(bx, lhs_llty, rhs_llty, false);
+     if !is_unchecked {
+-        rhs = bx.and(rhs, mask);
++        rhs = if bx.cx().type_kind(lhs_llty) == TypeKind::Integer && bx.cx().int_width(lhs_llty) == 24 {
++            // The ADL width is not a power of two. Masking with 23 loses bit 3.
++            let width = bx.const_uint(rhs_llty, 24);
++            bx.urem(rhs, width)
++        } else {
++            bx.and(rhs, mask)
++        };
+     }
+ 
+     if bx.cx().type_kind(rhs_llty) == TypeKind::Vector {
+diff --git a/compiler/rustc_codegen_ssa/src/common.rs b/compiler/rustc_codegen_ssa/src/common.rs
+index 582a2a8..ace9b8e 100644
+--- a/compiler/rustc_codegen_ssa/src/common.rs
++++ b/compiler/rustc_codegen_ssa/src/common.rs
+@@ -173,7 +173,7 @@ pub fn asm_const_to_str<'tcx>(
+             ty::IntTy::I32 => (value as i32).to_string(),
+             ty::IntTy::I64 => (value as i64).to_string(),
+             ty::IntTy::I128 => (value as i128).to_string(),
+-            ty::IntTy::Isize => unreachable!(),
++            ty::IntTy::Isize => ty_and_layout.size.sign_extend(value).to_string(),
+         },
+         _ => span_bug!(sp, "asm const has bad type {}", ty_and_layout.ty),
+     }
+diff --git a/compiler/rustc_codegen_ssa/src/traits/type_.rs b/compiler/rustc_codegen_ssa/src/traits/type_.rs
+index f862434..51c5049 100644
+--- a/compiler/rustc_codegen_ssa/src/traits/type_.rs
++++ b/compiler/rustc_codegen_ssa/src/traits/type_.rs
+@@ -46,6 +46,7 @@ pub trait DerivedTypeCodegenMethods<'tcx>:
+     fn type_int(&self) -> Self::Type {
+         match &self.sess().target.c_int_width[..] {
+             "16" => self.type_i16(),
++            "24" => self.type_isize(),
+             "32" => self.type_i32(),
+             "64" => self.type_i64(),
+             width => bug!("Unsupported c_int_width: {}", width),
+@@ -57,6 +58,7 @@ pub trait DerivedTypeCodegenMethods<'tcx>:
+         match i {
+             I8 => self.type_i8(),
+             I16 => self.type_i16(),
++            I24 => self.type_isize(),
+             I32 => self.type_i32(),
+             I64 => self.type_i64(),
+             I128 => self.type_i128(),
+diff --git a/compiler/rustc_lint/src/types/literal.rs b/compiler/rustc_lint/src/types/literal.rs
+index d1e8509..178c315 100644
+--- a/compiler/rustc_lint/src/types/literal.rs
++++ b/compiler/rustc_lint/src/types/literal.rs
+@@ -227,7 +227,7 @@ fn lint_int_literal<'tcx>(
+     v: u128,
+ ) {
+     let int_type = t.normalize(cx.sess().target.pointer_width);
+-    let (min, max) = int_ty_range(int_type);
++    let (min, max) = if int_type == ty::IntTy::Isize {(-8388608, 8388607)} else {int_ty_range(int_type)};
+     let max = max as u128;
+     let negative = type_limits.negated_expr_id == Some(e.hir_id);
+ 
+@@ -278,7 +278,7 @@ fn lint_uint_literal<'tcx>(
+     t: ty::UintTy,
+ ) {
+     let uint_type = t.normalize(cx.sess().target.pointer_width);
+-    let (min, max) = uint_ty_range(uint_type);
++    let (min, max) = if uint_type == ty::UintTy::Usize {(0, 16777215)} else {uint_ty_range(uint_type)};
+     let lit_val: u128 = match lit.node {
+         // _v is u8, within range by definition
+         ast::LitKind::Byte(_v) => return,
+diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
+index f092110..7952bdc 100644
+--- a/compiler/rustc_llvm/build.rs
++++ b/compiler/rustc_llvm/build.rs
+@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+ 
+ const OPTIONAL_COMPONENTS: &[&str] = &[
++    "z80",
+     "x86",
+     "arm",
+     "aarch64",
+diff --git a/compiler/rustc_llvm/src/lib.rs b/compiler/rustc_llvm/src/lib.rs
+index 055d2bd..0f5d7f3 100644
+--- a/compiler/rustc_llvm/src/lib.rs
++++ b/compiler/rustc_llvm/src/lib.rs
+@@ -59,6 +59,13 @@ pub fn initialize_available_targets() {
+             init();
+         } }
+     );
++    init_target!(
++        llvm_component = "z80",
++        LLVMInitializeZ80TargetInfo,
++        LLVMInitializeZ80Target,
++        LLVMInitializeZ80TargetMC,
++        LLVMInitializeZ80AsmPrinter
++    );
+     init_target!(
+         llvm_component = "x86",
+         LLVMInitializeX86TargetInfo,
+diff --git a/compiler/rustc_middle/src/ty/consts/int.rs b/compiler/rustc_middle/src/ty/consts/int.rs
+index 1732374..fb5368f 100644
+--- a/compiler/rustc_middle/src/ty/consts/int.rs
++++ b/compiler/rustc_middle/src/ty/consts/int.rs
+@@ -59,6 +59,7 @@ impl std::fmt::Debug for ConstInt {
+                 match size {
+                     1 => write!(fmt, "{}", raw as i8)?,
+                     2 => write!(fmt, "{}", raw as i16)?,
++                    3 => write!(fmt, "{}", Size::from_bytes(3).sign_extend(raw) as i128)?,
+                     4 => write!(fmt, "{}", raw as i32)?,
+                     8 => write!(fmt, "{}", raw as i64)?,
+                     16 => write!(fmt, "{}", raw as i128)?,
+@@ -93,6 +94,7 @@ impl std::fmt::Debug for ConstInt {
+                 match size {
+                     1 => write!(fmt, "{}", raw as u8)?,
+                     2 => write!(fmt, "{}", raw as u16)?,
++                    3 => write!(fmt, "{}", raw as u32)?,
+                     4 => write!(fmt, "{}", raw as u32)?,
+                     8 => write!(fmt, "{}", raw as u64)?,
+                     16 => write!(fmt, "{}", raw as u128)?,
+diff --git a/compiler/rustc_middle/src/ty/layout.rs b/compiler/rustc_middle/src/ty/layout.rs
+index 6c12b69..5cac4e9 100644
+--- a/compiler/rustc_middle/src/ty/layout.rs
++++ b/compiler/rustc_middle/src/ty/layout.rs
+@@ -39,11 +39,13 @@ impl abi::Integer {
+         match (*self, signed) {
+             (I8, false) => tcx.types.u8,
+             (I16, false) => tcx.types.u16,
++            (abi::Integer::I24, false) => tcx.types.usize,
+             (I32, false) => tcx.types.u32,
+             (I64, false) => tcx.types.u64,
+             (I128, false) => tcx.types.u128,
+             (I8, true) => tcx.types.i8,
+             (I16, true) => tcx.types.i16,
++            (abi::Integer::I24, true) => tcx.types.isize,
+             (I32, true) => tcx.types.i32,
+             (I64, true) => tcx.types.i64,
+             (I128, true) => tcx.types.i128,
+@@ -94,7 +96,12 @@ impl abi::Integer {
+         if let Some(ity) = repr.int {
+             let discr = Integer::from_attr(&tcx, ity);
+             let fit = if ity.is_signed() { signed_fit } else { unsigned_fit };
+-            if discr < fit {
++            let fits_24 = discr == Integer::I24 && if ity.is_signed() {
++                min >= -(1 << 23) && max < (1 << 23)
++            } else {
++                min >= 0 && max < (1 << 24)
++            };
++            if discr < fit && !fits_24 {
+                 bug!(
+                     "Integer::repr_discr: `#[repr]` hint too small for \
+                       discriminant range of enum `{}`",
+diff --git a/compiler/rustc_mir_transform/src/unreachable_prop.rs b/compiler/rustc_mir_transform/src/unreachable_prop.rs
+index f3dafd1..5341394 100644
+--- a/compiler/rustc_mir_transform/src/unreachable_prop.rs
++++ b/compiler/rustc_mir_transform/src/unreachable_prop.rs
+@@ -95,8 +95,8 @@ fn remove_successors_from_switch<'tcx>(
+ 
+     let discr_ty = discr.ty(body, tcx);
+     let discr_size = Size::from_bits(match discr_ty.kind() {
+-        ty::Uint(uint) => uint.normalize(tcx.sess.target.pointer_width).bit_width().unwrap(),
+-        ty::Int(int) => int.normalize(tcx.sess.target.pointer_width).bit_width().unwrap(),
++        ty::Uint(uint) => uint.bit_width().unwrap_or(u64::from(tcx.sess.target.pointer_width)),
++        ty::Int(int) => int.bit_width().unwrap_or(u64::from(tcx.sess.target.pointer_width)),
+         ty::Char => 32,
+         ty::Bool => 1,
+         other => bug!("unhandled type: {:?}", other),
+diff --git a/compiler/rustc_mir_transform/src/validate.rs b/compiler/rustc_mir_transform/src/validate.rs
+index e353be6..3bbedea 100644
+--- a/compiler/rustc_mir_transform/src/validate.rs
++++ b/compiler/rustc_mir_transform/src/validate.rs
+@@ -1502,8 +1502,8 @@ impl<'a, 'tcx> Visitor<'tcx> for TypeChecker<'a, 'tcx> {
+                 let target_width = self.tcx.sess.target.pointer_width;
+ 
+                 let size = Size::from_bits(match switch_ty.kind() {
+-                    ty::Uint(uint) => uint.normalize(target_width).bit_width().unwrap(),
+-                    ty::Int(int) => int.normalize(target_width).bit_width().unwrap(),
++                    ty::Uint(uint) => uint.bit_width().unwrap_or(u64::from(target_width)),
++                    ty::Int(int) => int.bit_width().unwrap_or(u64::from(target_width)),
+                     ty::Char => 32,
+                     ty::Bool => 1,
+                     other => bug!("unhandled type: {:?}", other),
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index d2c03e5..692fcf1 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -1357,7 +1357,7 @@ pub fn build_target_config(early_dcx: &EarlyDiagCtxt, opts: &Options, sysroot: &
+                     stable Rust in January 2025",
+                 )
+             }
+-            if !matches!(target.pointer_width, 16 | 32 | 64) {
++            if !matches!(target.pointer_width, 16 | 32 | 64) && !(target.pointer_width == 24 && target.arch == "ez80") {
+                 early_dcx.early_fatal(format!(
+                     "target specification was invalid: unrecognized target-pointer-width {}",
+                     target.pointer_width
+diff --git a/compiler/rustc_smir/src/rustc_smir/convert/abi.rs b/compiler/rustc_smir/src/rustc_smir/convert/abi.rs
+index 06f01ae..89bed54 100644
+--- a/compiler/rustc_smir/src/rustc_smir/convert/abi.rs
++++ b/compiler/rustc_smir/src/rustc_smir/convert/abi.rs
+@@ -281,6 +281,7 @@ impl<'tcx> Stable<'tcx> for rustc_abi::Integer {
+         match self {
+             rustc_abi::Integer::I8 => IntegerLength::I8,
+             rustc_abi::Integer::I16 => IntegerLength::I16,
++            rustc_abi::Integer::I24 => IntegerLength::I24,
+             rustc_abi::Integer::I32 => IntegerLength::I32,
+             rustc_abi::Integer::I64 => IntegerLength::I64,
+             rustc_abi::Integer::I128 => IntegerLength::I128,
+diff --git a/compiler/rustc_target/src/abi/call/mod.rs b/compiler/rustc_target/src/abi/call/mod.rs
+index 352861c..80d9a1e 100644
+--- a/compiler/rustc_target/src/abi/call/mod.rs
++++ b/compiler/rustc_target/src/abi/call/mod.rs
+@@ -929,6 +929,7 @@ impl<'a, Ty> FnAbi<'a, Ty> {
+             "powerpc" => powerpc::compute_abi_info(cx, self),
+             "powerpc64" => powerpc64::compute_abi_info(cx, self),
+             "s390x" => s390x::compute_abi_info(cx, self),
++            "ez80" => {},
+             "msp430" => msp430::compute_abi_info(self),
+             "sparc" => sparc::compute_abi_info(cx, self),
+             "sparc64" => sparc64::compute_abi_info(cx, self),
+diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
+index 82e11a3..c897dbb 100644
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1820,6 +1820,7 @@ supported_targets! {
+     ("armv7a-none-eabi", armv7a_none_eabi),
+     ("armv7a-none-eabihf", armv7a_none_eabihf),
+ 
++    ("ez80-none-elf", ez80_none_elf),
+     ("msp430-none-elf", msp430_none_elf),
+ 
+     ("aarch64-unknown-hermit", aarch64_unknown_hermit),
+diff --git a/compiler/rustc_target/src/spec/targets/ez80_none_elf.rs b/compiler/rustc_target/src/spec/targets/ez80_none_elf.rs
+new file mode 100644
+index 0000000..6600649
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/ez80_none_elf.rs
+@@ -0,0 +1,28 @@
++use crate::spec::{PanicStrategy, RelocModel, Target, TargetOptions};
++
++pub(crate) fn target() -> Target {
++    Target {
++        llvm_target: "ez80".into(),
++        metadata: crate::spec::TargetMetadata {
++            description: Some("FerrisCE eZ80 ADL".into()),
++            tier: None,
++            host_tools: Some(false),
++            std: Some(false),
++        },
++        pointer_width: 24,
++        data_layout: "e-m:z-p:24:8-p1:16:8-p2:8:8-p3:16:8-p4:24:8-i16:8-i24:8-i32:8-i48:8-i64:8-i96:8-f32:8-f64:8-a:8-n8:16:24-S8".into(),
++        arch: "ez80".into(),
++        options: TargetOptions {
++            c_int_width: "24".into(),
++            max_atomic_width: Some(0),
++            atomic_cas: false,
++            panic_strategy: PanicStrategy::Abort,
++            relocation_model: RelocModel::Static,
++            default_codegen_units: Some(1),
++            trap_unreachable: false,
++            emit_debug_gdb_scripts: false,
++            eh_frame_header: false,
++            ..Default::default()
++        },
++    }
++}
+diff --git a/compiler/rustc_transmute/src/layout/tree.rs b/compiler/rustc_transmute/src/layout/tree.rs
+index 17eddbf..579645a 100644
+--- a/compiler/rustc_transmute/src/layout/tree.rs
++++ b/compiler/rustc_transmute/src/layout/tree.rs
+@@ -225,12 +225,12 @@ pub(crate) mod rustc {
+                 }
+ 
+                 ty::Int(nty) => {
+-                    let width = nty.normalize(pointer_size.bits() as _).bit_width().unwrap() / 8;
++                    let width = nty.bit_width().unwrap_or(pointer_size.bits()) / 8;
+                     Ok(Self::number(width as _))
+                 }
+ 
+                 ty::Uint(nty) => {
+-                    let width = nty.normalize(pointer_size.bits() as _).bit_width().unwrap() / 8;
++                    let width = nty.bit_width().unwrap_or(pointer_size.bits()) / 8;
+                     Ok(Self::number(width as _))
+                 }
+ 
+diff --git a/compiler/rustc_type_ir/src/ty_kind.rs b/compiler/rustc_type_ir/src/ty_kind.rs
+index b7f6ef4..db770fc 100644
+--- a/compiler/rustc_type_ir/src/ty_kind.rs
++++ b/compiler/rustc_type_ir/src/ty_kind.rs
+@@ -489,6 +489,7 @@ impl IntTy {
+         match self {
+             IntTy::Isize => match target_width {
+                 16 => IntTy::I16,
++                24 => *self,
+                 32 => IntTy::I32,
+                 64 => IntTy::I64,
+                 _ => unreachable!(),
+@@ -547,6 +548,7 @@ impl UintTy {
+         match self {
+             UintTy::Usize => match target_width {
+                 16 => UintTy::U16,
++                24 => *self,
+                 32 => UintTy::U32,
+                 64 => UintTy::U64,
+                 _ => unreachable!(),
+diff --git a/compiler/stable_mir/src/abi.rs b/compiler/stable_mir/src/abi.rs
+index 2ac30b5..ed25e8f 100644
+--- a/compiler/stable_mir/src/abi.rs
++++ b/compiler/stable_mir/src/abi.rs
+@@ -315,6 +315,7 @@ impl Primitive {
+ pub enum IntegerLength {
+     I8,
+     I16,
++    I24,
+     I32,
+     I64,
+     I128,
+@@ -334,6 +335,7 @@ impl IntegerLength {
+         match self {
+             IntegerLength::I8 => 8,
+             IntegerLength::I16 => 16,
++            IntegerLength::I24 => 24,
+             IntegerLength::I32 => 32,
+             IntegerLength::I64 => 64,
+             IntegerLength::I128 => 128,
+diff --git a/library/core/src/convert/num.rs b/library/core/src/convert/num.rs
+index 0246d06..a95acda 100644
+--- a/library/core/src/convert/num.rs
++++ b/library/core/src/convert/num.rs
+@@ -540,3 +540,26 @@ impl_nonzero_int_try_from_nonzero_int!(i32 => u8, u16, u32, u64, u128, usize);
+ impl_nonzero_int_try_from_nonzero_int!(i64 => u8, u16, u32, u64, u128, usize);
+ impl_nonzero_int_try_from_nonzero_int!(i128 => u8, u16, u32, u64, u128, usize);
+ impl_nonzero_int_try_from_nonzero_int!(isize => u8, u16, u32, u64, u128, usize);
++
++#[cfg(target_pointer_width = "24")]
++mod ptr_try_from_impls {
++    use super::TryFromIntError;
++
++    impl_try_from_upper_bounded!(usize => u8, u16);
++    impl_try_from_unbounded!(usize => u32, u64, u128);
++    impl_try_from_upper_bounded!(usize => i8, i16);
++    impl_try_from_unbounded!(usize => i32, i64, i128);
++
++    impl_try_from_both_bounded!(isize => u8, u16);
++    impl_try_from_lower_bounded!(isize => u32, u64, u128);
++    impl_try_from_both_bounded!(isize => i8, i16);
++    impl_try_from_unbounded!(isize => i32, i64, i128);
++
++    rev!(impl_try_from_upper_bounded, usize => u32, u64, u128);
++    rev!(impl_try_from_lower_bounded, usize => i8, i16);
++    rev!(impl_try_from_both_bounded, usize => i32, i64, i128);
++
++    rev!(impl_try_from_unbounded, isize => u16);
++    rev!(impl_try_from_upper_bounded, isize => u32, u64, u128);
++    rev!(impl_try_from_both_bounded, isize => i32, i64, i128);
++}
+diff --git a/library/core/src/ffi/mod.rs b/library/core/src/ffi/mod.rs
+index dc107c5..26b99ce 100644
+--- a/library/core/src/ffi/mod.rs
++++ b/library/core/src/ffi/mod.rs
+@@ -158,6 +158,9 @@ mod c_int_definition {
+         if #[cfg(any(target_arch = "avr", target_arch = "msp430"))] {
+             pub type c_int = i16;
+             pub type c_uint = u16;
++        } else if #[cfg(target_arch = "ez80")] {
++            pub type c_int = isize;
++            pub type c_uint = usize;
+         } else {
+             pub type c_int = i32;
+             pub type c_uint = u32;
+diff --git a/library/core/src/iter/adapters/step_by.rs b/library/core/src/iter/adapters/step_by.rs
+index 2d0f210..1be10c7 100644
+--- a/library/core/src/iter/adapters/step_by.rs
++++ b/library/core/src/iter/adapters/step_by.rs
+@@ -575,7 +575,7 @@ spec_int_ranges!(u8 u16 u32 usize);
+ #[cfg(target_pointer_width = "32")]
+ spec_int_ranges_r!(u8 u16 u32 usize);
+ 
+-#[cfg(target_pointer_width = "16")]
++#[cfg(any(target_pointer_width = "16",target_pointer_width = "24"))]
+ spec_int_ranges!(u8 u16 usize);
+-#[cfg(target_pointer_width = "16")]
++#[cfg(any(target_pointer_width = "16",target_pointer_width = "24"))]
+ spec_int_ranges_r!(u8 u16 usize);
+diff --git a/library/core/src/iter/range.rs b/library/core/src/iter/range.rs
+index da4f68a..438899f 100644
+--- a/library/core/src/iter/range.rs
++++ b/library/core/src/iter/range.rs
+@@ -424,7 +424,7 @@ step_integer_impls! {
+     wider than usize: [u64 i64], [u128 i128];
+ }
+ 
+-#[cfg(target_pointer_width = "16")]
++#[cfg(any(target_pointer_width = "16",target_pointer_width = "24"))]
+ step_integer_impls! {
+     narrower than or same width as usize: [u8 i8], [u16 i16], [usize isize];
+     wider than usize: [u32 i32], [u64 i64], [u128 i128];
+diff --git a/library/core/src/num/int_log10.rs b/library/core/src/num/int_log10.rs
+index 0ce31b4..b929156 100644
+--- a/library/core/src/num/int_log10.rs
++++ b/library/core/src/num/int_log10.rs
+@@ -97,7 +97,7 @@ pub const fn usize(val: usize) -> u32 {
+     u16(val as _)
+ }
+ 
+-#[cfg(target_pointer_width = "32")]
++#[cfg(any(target_pointer_width = "24",target_pointer_width = "32"))]
+ #[inline]
+ pub const fn usize(val: usize) -> u32 {
+     u32(val as _)
+@@ -146,3 +146,6 @@ pub const fn i128(val: i128) -> u32 {
+ pub const fn panic_for_nonpositive_argument() -> ! {
+     panic!("argument of integer logarithm must be positive")
+ }
++
++#[cfg(target_pointer_width = "24")]
++pub const fn isize(n:isize)->u32 { i32(n as i32) }
+diff --git a/library/core/src/num/int_macros.rs b/library/core/src/num/int_macros.rs
+index 7241b3f..79d5d11 100644
+--- a/library/core/src/num/int_macros.rs
++++ b/library/core/src/num/int_macros.rs
+@@ -2157,7 +2157,7 @@ macro_rules! int_impl {
+             // SAFETY: the masking by the bitsize of the type ensures that we do not shift
+             // out of bounds
+             unsafe {
+-                self.unchecked_shl(rhs & (Self::BITS - 1))
++                self.unchecked_shl(rhs % Self::BITS)
+             }
+         }
+ 
+@@ -2187,7 +2187,7 @@ macro_rules! int_impl {
+             // SAFETY: the masking by the bitsize of the type ensures that we do not shift
+             // out of bounds
+             unsafe {
+-                self.unchecked_shr(rhs & (Self::BITS - 1))
++                self.unchecked_shr(rhs % Self::BITS)
+             }
+         }
+ 
+diff --git a/library/core/src/num/int_sqrt.rs b/library/core/src/num/int_sqrt.rs
+index 601e81f..b421e9c 100644
+--- a/library/core/src/num/int_sqrt.rs
++++ b/library/core/src/num/int_sqrt.rs
+@@ -314,3 +314,8 @@ unsigned_fn!(u128, u64, u128_stages);
+ pub const fn panic_for_negative_argument() -> ! {
+     panic!("argument of integer square root cannot be negative")
+ }
++
++#[cfg(target_pointer_width = "24")]
++pub const fn usize(n:usize)->usize { u32(n as u32) as usize }
++#[cfg(target_pointer_width = "24")]
++signed_fn!(isize, usize);
+diff --git a/library/core/src/num/mod.rs b/library/core/src/num/mod.rs
+index 31e3501..36d5361 100644
+--- a/library/core/src/num/mod.rs
++++ b/library/core/src/num/mod.rs
+@@ -427,6 +427,30 @@ impl isize {
+     }
+ }
+ 
++#[cfg(target_pointer_width = "24")]
++impl isize {
++    int_impl! {
++        Self = isize,
++        ActualT = isize,
++        UnsignedT = usize,
++        BITS = 24,
++        BITS_MINUS_ONE = 23,
++        Min = -8388608,
++        Max = 8388607,
++        rot = 4,
++        rot_op = "-0x5ffffd",
++        rot_result = "0x3a",
++        swap_op = "0x1234",
++        swapped = "0x341200",
++        reversed = "0x2c4800",
++        le_bytes = "[0x34, 0x12, 0]",
++        be_bytes = "[0, 0x12, 0x34]",
++        to_xe_bytes_doc = usize_isize_to_xe_bytes_doc!(),
++        from_xe_bytes_doc = usize_isize_from_xe_bytes_doc!(),
++        bound_condition = " on 24-bit targets",
++    }
++}
++
+ #[cfg(target_pointer_width = "32")]
+ impl isize {
+     int_impl! {
+@@ -1242,6 +1266,31 @@ impl usize {
+     midpoint_impl! { usize, u32, unsigned }
+ }
+ 
++#[cfg(target_pointer_width = "24")]
++impl usize {
++    uint_impl! {
++        Self = usize,
++        ActualT = usize,
++        SignedT = isize,
++        BITS = 24,
++        BITS_MINUS_ONE = 23,
++        MAX = 16777215,
++        rot = 4,
++        rot_op = "0xa00003",
++        rot_result = "0x3a",
++        swap_op = "0x1234",
++        swapped = "0x341200",
++        reversed = "0x2c4800",
++        le_bytes = "[0x34, 0x12, 0]",
++        be_bytes = "[0, 0x12, 0x34]",
++        to_xe_bytes_doc = usize_isize_to_xe_bytes_doc!(),
++        from_xe_bytes_doc = usize_isize_from_xe_bytes_doc!(),
++        bound_condition = " on 24-bit targets",
++    }
++    widening_impl! { usize, u64, 24, unsigned }
++    midpoint_impl! { usize, u64, unsigned }
++}
++
+ #[cfg(target_pointer_width = "32")]
+ impl usize {
+     uint_impl! {
+@@ -1620,3 +1669,8 @@ from_str_radix_size_impl! { signed i16 isize, unsigned u16 usize }
+ from_str_radix_size_impl! { signed i32 isize, unsigned u32 usize }
+ #[cfg(target_pointer_width = "64")]
+ from_str_radix_size_impl! { signed i64 isize, unsigned u64 usize }
++
++#[cfg(target_pointer_width = "24")]
++from_str_radix! { unsigned usize }
++#[cfg(target_pointer_width = "24")]
++from_str_radix! { signed isize }
+diff --git a/library/core/src/num/nonzero.rs b/library/core/src/num/nonzero.rs
+index e5c9a7e..91e0332 100644
+--- a/library/core/src/num/nonzero.rs
++++ b/library/core/src/num/nonzero.rs
+@@ -2039,6 +2039,18 @@ nonzero_integer! {
+     reversed = "0x2c48",
+ }
+ 
++#[cfg(target_pointer_width = "24")]
++nonzero_integer! {
++    Self = NonZeroUsize,
++    Primitive = unsigned usize,
++    rot = 4,
++    rot_op = "0xa00003",
++    rot_result = "0x3a",
++    swap_op = "0x1234",
++    swapped = "0x341200",
++    reversed = "0x2c4800",
++}
++
+ #[cfg(target_pointer_width = "32")]
+ nonzero_integer! {
+     Self = NonZeroUsize,
+@@ -2136,6 +2148,19 @@ nonzero_integer! {
+     reversed = "0x2c48",
+ }
+ 
++#[cfg(target_pointer_width = "24")]
++nonzero_integer! {
++    Self = NonZeroIsize,
++    Primitive = signed isize,
++    UnsignedPrimitive = usize,
++    rot = 4,
++    rot_op = "-0x5ffffd",
++    rot_result = "0x3a",
++    swap_op = "0x1234",
++    swapped = "0x341200",
++    reversed = "0x2c4800",
++}
++
+ #[cfg(target_pointer_width = "32")]
+ nonzero_integer! {
+     Self = NonZeroIsize,
+diff --git a/library/core/src/num/uint_macros.rs b/library/core/src/num/uint_macros.rs
+index d9036ab..b7ba610 100644
+--- a/library/core/src/num/uint_macros.rs
++++ b/library/core/src/num/uint_macros.rs
+@@ -304,6 +304,10 @@ macro_rules! uint_impl {
+                       without modifying the original"]
+         #[inline(always)]
+         pub const fn swap_bytes(self) -> Self {
++            if Self::BITS == 24 {
++                // LLVM bswap only accepts whole pairs of bytes.
++                return (intrinsics::bswap(self as u32) >> 8) as Self;
++            }
+             intrinsics::bswap(self as $ActualT) as Self
+         }
+ 
+@@ -2137,7 +2141,7 @@ macro_rules! uint_impl {
+             // SAFETY: the masking by the bitsize of the type ensures that we do not shift
+             // out of bounds
+             unsafe {
+-                self.unchecked_shl(rhs & (Self::BITS - 1))
++                self.unchecked_shl(rhs % Self::BITS)
+             }
+         }
+ 
+@@ -2170,7 +2174,7 @@ macro_rules! uint_impl {
+             // SAFETY: the masking by the bitsize of the type ensures that we do not shift
+             // out of bounds
+             unsafe {
+-                self.unchecked_shr(rhs & (Self::BITS - 1))
++                self.unchecked_shr(rhs % Self::BITS)
+             }
+         }
+ 
+diff --git a/library/core/src/num/wrapping.rs b/library/core/src/num/wrapping.rs
+index 1ac6d31..eaf417d 100644
+--- a/library/core/src/num/wrapping.rs
++++ b/library/core/src/num/wrapping.rs
+@@ -96,7 +96,7 @@ macro_rules! sh_impl_signed {
+                 if other < 0 {
+                     Wrapping(self.0.wrapping_shr((-other & self::shift_max::$t as $f) as u32))
+                 } else {
+-                    Wrapping(self.0.wrapping_shl((other & self::shift_max::$t as $f) as u32))
++                    Wrapping(self.0.wrapping_shl(if <$t>::BITS == 24 { (other % 24) as u32 } else { (other & self::shift_max::$t as $f) as u32 }))
+                 }
+             }
+         }
+@@ -121,7 +121,7 @@ macro_rules! sh_impl_signed {
+                 if other < 0 {
+                     Wrapping(self.0.wrapping_shl((-other & self::shift_max::$t as $f) as u32))
+                 } else {
+-                    Wrapping(self.0.wrapping_shr((other & self::shift_max::$t as $f) as u32))
++                    Wrapping(self.0.wrapping_shr(if <$t>::BITS == 24 { (other % 24) as u32 } else { (other & self::shift_max::$t as $f) as u32 }))
+                 }
+             }
+         }
+@@ -147,7 +147,7 @@ macro_rules! sh_impl_unsigned {
+ 
+             #[inline]
+             fn shl(self, other: $f) -> Wrapping<$t> {
+-                Wrapping(self.0.wrapping_shl((other & self::shift_max::$t as $f) as u32))
++                Wrapping(self.0.wrapping_shl(if <$t>::BITS == 24 { (other % 24) as u32 } else { (other & self::shift_max::$t as $f) as u32 }))
+             }
+         }
+         forward_ref_binop! { impl Shl, shl for Wrapping<$t>, $f,
+@@ -168,7 +168,7 @@ macro_rules! sh_impl_unsigned {
+ 
+             #[inline]
+             fn shr(self, other: $f) -> Wrapping<$t> {
+-                Wrapping(self.0.wrapping_shr((other & self::shift_max::$t as $f) as u32))
++                Wrapping(self.0.wrapping_shr(if <$t>::BITS == 24 { (other % 24) as u32 } else { (other & self::shift_max::$t as $f) as u32 }))
+             }
+         }
+         forward_ref_binop! { impl Shr, shr for Wrapping<$t>, $f,
+@@ -1056,6 +1056,9 @@ wrapping_int_impl_unsigned! { usize u8 u16 u32 u64 u128 }
+ mod shift_max {
+     #![allow(non_upper_case_globals)]
+ 
++    #[cfg(target_pointer_width = "24")]
++    mod platform { pub const usize:u32=23; pub const isize:u32=23; }
++
+     #[cfg(target_pointer_width = "16")]
+     mod platform {
+         pub const usize: u32 = super::u16;
+diff --git a/library/core/src/ptr/alignment.rs b/library/core/src/ptr/alignment.rs
+index 50706fc..eaadc1b 100644
+--- a/library/core/src/ptr/alignment.rs
++++ b/library/core/src/ptr/alignment.rs
+@@ -365,3 +365,33 @@ enum AlignmentEnum {
+     _Align1Shl62 = 1 << 62,
+     _Align1Shl63 = 1 << 63,
+ }
++
++#[cfg(target_pointer_width = "24")]
++#[derive(Copy, Clone, PartialEq, Eq)]
++#[repr(usize)]
++enum AlignmentEnum {
++    _Align1Shl0 = 1 << 0,
++    _Align1Shl1 = 1 << 1,
++    _Align1Shl2 = 1 << 2,
++    _Align1Shl3 = 1 << 3,
++    _Align1Shl4 = 1 << 4,
++    _Align1Shl5 = 1 << 5,
++    _Align1Shl6 = 1 << 6,
++    _Align1Shl7 = 1 << 7,
++    _Align1Shl8 = 1 << 8,
++    _Align1Shl9 = 1 << 9,
++    _Align1Shl10 = 1 << 10,
++    _Align1Shl11 = 1 << 11,
++    _Align1Shl12 = 1 << 12,
++    _Align1Shl13 = 1 << 13,
++    _Align1Shl14 = 1 << 14,
++    _Align1Shl15 = 1 << 15,
++    _Align1Shl16 = 1 << 16,
++    _Align1Shl17 = 1 << 17,
++    _Align1Shl18 = 1 << 18,
++    _Align1Shl19 = 1 << 19,
++    _Align1Shl20 = 1 << 20,
++    _Align1Shl21 = 1 << 21,
++    _Align1Shl22 = 1 << 22,
++    _Align1Shl23 = 1 << 23,
++}
+diff --git a/library/core/src/slice/ascii.rs b/library/core/src/slice/ascii.rs
+index 8f8050f..86c2e9d 100644
+--- a/library/core/src/slice/ascii.rs
++++ b/library/core/src/slice/ascii.rs
+@@ -350,6 +350,7 @@ const fn is_ascii(s: &[u8]) -> bool {
+     const USIZE_SIZE: usize = mem::size_of::<usize>();
+ 
+     let len = s.len();
++    if !USIZE_SIZE.is_power_of_two() { return is_ascii_simple(s); }
+     let align_offset = s.as_ptr().align_offset(USIZE_SIZE);
+ 
+     // If we wouldn't gain anything from the word-at-a-time implementation, fall

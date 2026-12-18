@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Keep whitespace in the checkout path out of rustc_llvm's flag splitter."""
+import os, subprocess, sys
+from pathlib import Path
+llvm = Path(__file__).resolve().parents[1] / ".tools/llvm-ce"
+if "--libs" in sys.argv:
+    print("-lLLVM")
+    sys.exit(0)
+flags = subprocess.check_output([llvm/"out/bin/llvm-config", *sys.argv[1:]], text=True)
+print(flags.replace(str(llvm), os.environ["CE_LLVM_SHORT"]), end="")

@@ -1,0 +1,9 @@
+.tools/
+build/
+/target/
+*.rom
+/examples/*/target/
+__pycache__/
+rustc-ice-*.txt
+.claude-flow/
+.swarm/

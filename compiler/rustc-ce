@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+base="$(cd "$(dirname "$0")/../.tools" && pwd)"
+export DYLD_LIBRARY_PATH="$base/llvm-ce/out/lib:$base/rust/lib/rustlib/aarch64-apple-darwin/lib:$base/rustc-ce/target/debug/deps"
+export RUSTC_BOOTSTRAP=1
+exec "$base/rustc-ce/target/debug/rustc-main" --sysroot "$base/sysroot" "$@"

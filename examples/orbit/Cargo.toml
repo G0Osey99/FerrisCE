@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "orbit"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ferrisce = { path = "../../ferrisce" }
+
+[profile.release]
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
