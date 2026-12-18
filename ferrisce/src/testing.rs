@@ -28,6 +28,7 @@ pub fn run_iter<'a>(
     tests: impl Iterator<Item = &'a Test>,
     values: impl Iterator<Item = &'a Value>,
 ) -> u8 {
+    crate::stack::paint();
     let (mut pass, mut fail) = (0u32, 0u32);
     for test in tests {
         write(b"FERRISCE-TEST ");
@@ -54,6 +55,13 @@ pub fn run_iter<'a>(
         write(b"\n");
         flush();
     }
+    // Deepest stack use across the tests, then the usable total.
+    write(b"FERRISCE-STACK ");
+    dec(crate::stack::high_water().unwrap_or(0) as u32);
+    write(b" ");
+    dec(crate::stack::capacity() as u32);
+    write(b"\n");
+    flush();
     write(b"FERRISCE-DONE pass ");
     dec(pass);
     write(b" fail ");

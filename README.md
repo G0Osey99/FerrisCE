@@ -59,6 +59,7 @@ fn run() -> u8 {
 | --- | --- |
 | `cargo ce build` | Build with Cargo for `ez80-none-elf`. Output: `target/ez80-none-elf/release/ce/NAME.8xp`, plus `NAME.8xp.N.8xv` AppVars for programs over 64 KiB, `NAME.map` and the assembly `NAME.s`. |
 | `cargo ce run` | Build, launch in CEmu, press Enter, save `build/screen.png` and `build/cemu.log`. |
+| `cargo ce where ADDRESS` | Name the function containing an address shown on the panic screen. |
 | `cargo ce size [COUNT]` | Report heap capacity, the largest detected Rust stack frame and program bytes by kind (code, read-only data), by crate and by function, largest first. |
 | `cargo ce test` | As run, but the program must return 0 (read from a breakpoint on `ferrisce_exit`), every `ferrisce::testing` test must pass, the launcher must come back and the ROM must be unchanged. A `host-values.txt` beside Cargo.toml is compared value by value. |
 
@@ -132,10 +133,16 @@ fn example() -> u8 {
   the heap. A large array expression passed to `Box::new` can exhaust the
   stack before reaching the allocator.
 - `memory::stats()` reports heap region capacity, current and peak requested
-  Rust bytes, failed allocations, sampled stack use and estimated headroom.
-  C allocations, allocator bookkeeping and fragmentation reduce usable
-  space. The estimate uses a 4,092-byte budget observed on the test ROM.
-  It is neither a high-water mark nor a portable stack limit.
+  Rust bytes, failed allocations, current stack use, the stack high-water
+  mark and the remaining stack budget. C allocations, allocator bookkeeping
+  and fragmentation reduce usable heap space.
+- [`stack`](ferrisce/src/stack.rs) measures the real stack. `stack::paint()`
+  fills the free stack with a pattern and `stack::high_water()` later
+  reports the deepest byte overwritten. The bottom of the stack is TI-OS
+  5.x's fixed limit at 0xD19881 (unprivileged programs cannot read the
+  hardware limit register), giving 4,092 bytes from `main`. The lowest 128
+  bytes are never painted. `cargo ce test` paints before the tests and
+  prints `stack high-water N of 4092 bytes` afterwards.
 - `cargo ce size` reads the linker map and assembly. Its largest detected
   frame covers explicit `__frameset` allocations only. The stack also holds
   callers, saved registers, return addresses and interrupt state.
@@ -143,10 +150,14 @@ fn example() -> u8 {
   FileIOC must be installed on the calculator. Use `appvar::len` and
   `appvar::read` to load a whole variable into a caller-owned buffer.
   Names start with an uppercase ASCII letter and contain up to eight uppercase
-  letters or digits. **`appvar::replace` truncates an existing AppVar before
-  writing.** Writes target RAM and are not atomic. Use a unique name and
-  keep a separate backup for important data. CEmu test changes disappear
-  with the temporary ROM.
+  letters or digits. `appvar::replace` writes a shadow copy (the same name
+  with a lowercase first letter), checks its size, deletes the old variable
+  and renames the shadow. An interrupted replace leaves either the old or
+  the new contents; the next call to any `appvar` function finishes or
+  discards the shadow. The new copy is in RAM. `appvar::set_archived(name,
+  true)` moves it to flash, where it survives a RAM reset (TI-OS may ask to
+  garbage-collect first), and `appvar::delete` removes it. CEmu test changes
+  disappear with the temporary ROM.
 
 - For zero-initialized heap arrays of unsigned integers, use
   `memory::try_zeroed_array::<usize, 1536>()`. The fixed length lets the
@@ -157,7 +168,8 @@ fn example() -> u8 {
   Encode multibyte fields with `to_le_bytes`. A bad checksum falls back to
   the other valid record. Unknown headers or versions block access to avoid
   replacing unrelated data. FileIOC open failures are treated as missing
-  slots. Reserve both names and keep backups since writes can still fail.
+  slots. Each slot is written with `appvar::replace`, so a crash during a
+  store leaves the previous record readable.
 
 From the SDK root after sourcing env.sh, run the two visual examples with
 
@@ -188,14 +200,17 @@ uses the same artwork, levels and save format.
 | `memory` | Optional CEdev global allocator, fallible heap arrays and memory statistics |
 | `time` | Wrapping clock ticks at 32,768 Hz and fractional frame pacing with `FrameClock` |
 | `save` | Two-slot versioned records with CRC checks and read-back verification |
-| `appvar` | FileIOC whole-variable reads and replacement |
+| `appvar` | FileIOC whole-variable reads, crash-safe replacement, archiving and deletion |
+| `math` | `Float` trait: `sqrt`, trigonometry, `exp`, `ln`, `powf`, rounding and more for f32 and f64 |
+| `fx` | Fixed-point `Fx16` (Q16.16) and `Fx8` (Q8.8) with operators, `sqrt` and table-based `sin`/`cos` |
+| `stack` | Stack painting and high-water mark |
 | `os` | Home screen (`clear_home`, `print`, `set_cursor`, `Home` for `write!`), `get_csc`/`wait_key` with `sk` scan codes, `delay_ms` |
 | `keypad` | Direct matrix scanning: `scan()` returns a `State`; `is_down(keypad::ENTER)` |
 | `lcd` | The 16 bpp TI-OS framebuffer, `rgb` and clipped `fill_rect` |
 | `gfx` | GraphX (8 bpp, double buffered): `Gfx::begin()` and drawing, palette, sprites, tile maps, bitmap fonts and text; dropping it restores TI-OS |
 | `console` | CEmu debug console output (`println!`) |
 | `testing` | `tests!`, `values!`, `check!` and the on-device runner used by `cargo ce test` |
-| `entry!` | Exports `main` and the `ferrisce_exit` status hook; provides the panic handler |
+| `entry!` | Exports `main` and the `ferrisce_exit` status hook; provides the panic and trap screen |
 
 See [examples/flight](examples/flight/src/main.rs) for a GraphX animation
 written entirely in Rust.
@@ -205,14 +220,15 @@ written entirely in Rust.
 | Suite | Checks |
 | --- | --- |
 | [Save and relaunch](tests/persistence.py) | A generated app saves binary data, returns to arTIfiCE, relaunches and reads it back on the same disposable ROM |
-| [tests/memory](tests/memory) (MEMTEST) | Containers, allocation failures, alignment through 256 bytes, heap pressure, reuse, journal recovery, graphics and frame timing |
+| [tests/memory](tests/memory) (MEMTEST) | Containers, allocation failures, alignment through 256 bytes, heap pressure, reuse, journal recovery, an interrupted AppVar replace, archiving, stack depth, graphics and frame timing |
+| [Benchmark suite](benchmarks) | Five matched Rust and C programs (sorting, strings, fixed point, f32 physics, rasterizing) whose checksums must match the host |
 | [PULSE](examples/pulse) | Rust and C solve level one, compare three full LCD states, advance and verify score persistence on relaunch, then clear all three levels in one session with matching LCDs and wrap back to level one |
 | [ROUTE](examples/route) and [CONTRAST](examples/contrast) | Breadth-first maze distances and histogram equalization with verified checksums and matched CEdev applications |
-| [tests/device](tests/device) (DEVTEST) | 41 tests and 18 values compared with the host bit for bit: Rust and C ABI (scalars, records, callbacks, `sizeof` agreement with CEdev clang), 24-bit `usize`/`isize`, u8–u64 arithmetic, `core::fmt`, `str` and UTF-8, slices and sorting, fixed-capacity collections, trait objects, closures, statics, the 0.4 CORETEST/FERRIS kernels and the SDK modules against TI-OS |
-| [tests/floats](tests/floats) (DEVFLOAT) | f32/f64 arithmetic, conversions, formatting and parsing, IEEE special values, 1,600 pseudo-random f32 +−×÷ results and 300 pairs of remainders, compares and casts on arbitrary bit patterns, all compared with the host |
+| [tests/device](tests/device) (DEVTEST) | 43 tests and 19 values compared with the host bit for bit: Rust and C ABI (scalars, records, callbacks, `sizeof` agreement with CEdev clang), 24-bit `usize`/`isize`, u8–u64 arithmetic, `core::fmt`, `str` and UTF-8, slices and sorting, fixed-capacity collections, fixed-point math, trait objects, closures, statics, the 0.4 CORETEST/FERRIS kernels and the SDK modules against TI-OS |
+| [tests/floats](tests/floats) (DEVFLOAT) | f32/f64 arithmetic, conversions, formatting and parsing, IEEE special values, 1,600 pseudo-random f32 +−×÷ results and 300 pairs of remainders, compares and casts on arbitrary bit patterns, all compared with the host; the `math` functions against reference values, IEEE special cases and large-argument trigonometry |
 | [tests/wide](tests/wide) (DEVWIDE) | u128/i128 arithmetic, division, checked and wrapping multiplication, shifts, rotates, conversions to and from f32/f64, `Display`, hex and `from_str_radix`, and large stack arrays of u128, compared with the host |
 | [compiler/coverage.py](compiler/coverage.py) | Compiles each of core's 740 non-generic functions on its own (all 740 pass) |
-| [tests/scaffold.py](tests/scaffold.py) | `cargo ce new`, name validation, a nonzero exit status, a failing `check!` and a compile error all reported correctly |
+| [tests/scaffold.py](tests/scaffold.py) | `cargo ce new`, name validation, a nonzero exit status, a failing `check!`, an out-of-bounds index and a `panic!` named by function, and a compile error all reported correctly |
 | FLIGHT, PTRTEST, RUSTCRC, ORBIT | GraphX example, the no_core compiler smoke test and the 0.3 bridge programs |
 
 See [BENCHMARKS.md](BENCHMARKS.md): native Rust and C use 72 bytes each for the slice sum and 46 bytes each for CRC-8.
@@ -229,6 +245,40 @@ checked bit for bit against the host on 26,000 random operations. They run at
 [BENCHMARKS.md](BENCHMARKS.md)). Set `FERRISCE_FAST_F32=1` when building to
 use the TI-OS routines instead. f64 uses CEdev's Berkeley SoftFloat. Float formatting and parsing
 add roughly 50 KiB of code and tables.
+
+## Math and fixed point
+
+`use ferrisce::math::Float;` adds `sqrt`, `sin`, `cos`, `tan`, `asin`,
+`acos`, `atan`, `atan2`, `exp`, `ln`, `log10`, `powf`, `powi`,
+`hypot`, `fmod`, `floor`, `ceil`, `round`, `trunc`, `fract` and friends to
+f32 and f64, with the same names as `std`. They call CEdev's libm and add
+what it lacks: IEEE results for NaN, infinities, signed zeros, domain errors
+and subnormals, and argument reduction so `sin(10_000.0)` is accurate. On
+CEmu the f32 functions measured within 3.3 ulp (`exp` near overflow within
+54 ulp); rounding functions, `hypot` and `powi` are exact Rust.
+
+[`fx`](ferrisce/src/fx.rs) is integer-only: `Fx16` is Q16.16 in an i32 and
+`Fx8` is Q8.8 in an i16, with `+ - * /`, `sqrt`, `lerp`, saturating
+operations and `sin`/`cos` that take angles in 1/65,536 of a turn from a
+65-entry table.
+
+## Panics and crashes
+
+A panic, an out-of-bounds index, an `unwrap` on `None` or an arithmetic
+overflow used to reset the calculator. Now the program stops, ends GraphX
+and resets the keypad if it was using them, and shows:
+
+```text
+Rust panic
+trap at D1AB33
+cargo ce where D1AB33
+```
+
+Run that command in the project to name the function:
+`ce_cetest::lookup+0x22`. `cargo ce test` and `cargo ce run` report the
+same name automatically. Explicit `panic!` calls also show as traps because
+release builds abort without formatting. Press any key to return to the
+shell with exit status 0xFF.
 
 ## 128-bit integers
 

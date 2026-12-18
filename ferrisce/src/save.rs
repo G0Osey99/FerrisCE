@@ -62,7 +62,8 @@ impl Journal<'_> {
     }
 
     /// Replace the inactive slot, then verify its contents. The last good
-    /// slot remains untouched. FileIOC operations themselves are not atomic.
+    /// slot remains untouched, and appvar::replace never leaves the written
+    /// slot half-updated.
     pub fn store(&self, payload: [u8; 8]) -> Result<(), SaveError> {
         let (index, seq) = match self.newest()? {
             None => (0, 0),

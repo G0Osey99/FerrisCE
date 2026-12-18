@@ -62,8 +62,37 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/G
                          .addImm(Handler.getDestroyFrameAdjustment());
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp
 --- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-04-18 09:16:43
-+++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 02:26:58
-@@ -2219,6 +2219,24 @@
++++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 12:56:00
+@@ -40,6 +40,13 @@
+     Z80TrapRstVector("z80-trap-rst-vector", cl::Hidden, cl::init(0),
+                      cl::desc("RST vector for G_TRAP/G_DEBUGTRAP lowering "
+                               "(valid: 0, 8, ..., 56)"));
++
++// A call is three bytes longer than rst, so it must be chosen here, where
++// branch selection sees its real size, rather than patched into the output.
++static cl::opt<std::string>
++    Z80TrapCall("z80-trap-call", cl::Hidden, cl::init(""),
++                cl::desc("Lower G_TRAP/G_UBSANTRAP to a call to this "
++                         "function instead of an RST"));
+ 
+ static bool isValidTrapRstVector(unsigned Vector) {
+   return Vector <= 0x38 && (Vector & 0x7) == 0;
+@@ -351,8 +358,12 @@
+         "{0,8,16,24,32,40,48,56}");
+ 
+   MachineIRBuilder MIB(I);
+-  MIB.buildInstr(STI.is24Bit() ? Z80::RST24 : Z80::RST16)
+-      .addImm(Z80TrapRstVector);
++  if (!Z80TrapCall.empty() && I.getOpcode() != TargetOpcode::G_DEBUGTRAP)
++    MIB.buildInstr(STI.is24Bit() ? Z80::CALL24 : Z80::CALL16)
++        .addExternalSymbol(Z80TrapCall.c_str());
++  else
++    MIB.buildInstr(STI.is24Bit() ? Z80::RST24 : Z80::RST16)
++        .addImm(Z80TrapRstVector);
+   I.eraseFromParent();
+   return true;
+ }
+@@ -2219,6 +2230,24 @@
    Register InsertReg = I.getOperand(2).getReg();
    const TargetRegisterClass *InsertRC = getRegClass(InsertReg, MRI);
  
@@ -88,7 +117,7 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Targe
    unsigned Offset = I.getOperand(3).getImm();
  
    unsigned SubIdx = getSubRegIndex(TRI.getRegSizeInBits(*InsertRC), Offset);
-@@ -2227,6 +2245,17 @@
+@@ -2227,6 +2256,17 @@
      I.tieOperands(0, 1);
      I.getOperand(3).setImm(SubIdx);
    } else if (Offset % 8 == 0) {
@@ -106,18 +135,18 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Targe
      Register WideDstReg = DstReg;
      const TargetRegisterClass *WideDstRC = DstRC;
      Register WideSrcReg = SrcReg;
-@@ -2284,6 +2313,11 @@
-     if (WideDstReg != DstReg) {
-       if (!select(*MIB.buildTrunc(DstReg, WideDstReg)) ||
+@@ -2286,6 +2326,11 @@
            !RBI.constrainGenericRegister(WideDstReg, *WideDstRC, MRI))
-+        return false;
-+    }
+         return false;
+     }
 +    if (FinalDstReg != DstReg) {
 +      MIB.buildCopy(FinalDstReg, DstReg);
 +      if (!RBI.constrainGenericRegister(FinalDstReg, *FinalDstRC, MRI))
-         return false;
-     }
++        return false;
++    }
      I.eraseFromParent();
+   } else
+     return false;
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp
 --- a/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-04-18 09:16:43
 +++ b/llvm/lib/Target/Z80/GISel/Z80LegalizerInfo.cpp	2026-12-18 02:26:58

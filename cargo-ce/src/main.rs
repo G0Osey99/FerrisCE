@@ -12,6 +12,7 @@ const HELP: &str = "FerrisCE 0.9
   cargo ce test            Build, run in CEmu, require exit status zero and
                            passing ferrisce::testing tests
   cargo ce size [COUNT]    Build, then list bytes by kind, crate and function
+  cargo ce where ADDRESS   Name the function at an address from a panic screen
   cargo ce selftest        Run the whole SDK suite (SDK root)
   cargo ce bench | probe   SDK measurements (SDK root)
   cargo ce bridge build|run|test|bench
@@ -126,6 +127,13 @@ fn toolchain_stamp() -> Res<u64> {
     // also makes additions, removals and renames deterministic.
     use std::hash::{Hash, Hasher};
     let mut inputs = vec![sdk().join("ce.mk"), PathBuf::from("CE.name")];
+    // The assembly runtime is copied into every link.
+    for entry in fs::read_dir(sdk().join("compiler/rt"))? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("s") {
+            inputs.push(path);
+        }
+    }
     if Path::new("csrc").try_exists()? {
         for entry in fs::read_dir("csrc")? {
             let path = entry?.path();
@@ -311,6 +319,15 @@ fn execute() -> Res {
             report.arg(dir.join(format!("{}.map", ce_name()?))).args(&words[1..]);
             if !report.status()?.success() {
                 return Err("size report failed".into());
+            }
+        }
+        ["where", address] => {
+            let map = Path::new("target/ez80-none-elf/release/ce").join(format!("{}.map", ce_name()?));
+            if !map.exists() {
+                return Err(format!("missing {}; run cargo ce build first", map.display()).into());
+            }
+            if !python("tools/where.py").arg(&map).arg(address).status()?.success() {
+                return Err("address lookup failed".into());
             }
         }
         ["run"] => emulate(&native_build()?, false)?,

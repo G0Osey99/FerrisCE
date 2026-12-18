@@ -23,6 +23,9 @@ STEPS = [
     ("maze distance map (ROUTE)", ["cargo", "ce", "test"], "examples/route"),
     ("contrast equalization (CONTRAST)", ["cargo", "ce", "test"], "examples/contrast"),
     ("PULSE Rust/C playthrough", [sys.executable, "tools/pulse_bench.py"], "."),
+    ("benchmark suite checksums (host and CEmu)",
+     ["bash", "-c", "for c in sort strings fixed physics graphics; do"
+      " (cd benchmarks/$c && cargo run --release -q && cargo ce test) || exit 1; done"], "."),
     ("GraphX example (FLIGHT)", ["cargo", "ce", "test"], "examples/flight"),
     ("project scaffolding", [sys.executable, "tests/scaffold.py"], "."),
     ("0.3 bridge with C reference (RUSTCRC)", ["cargo", "ce", "bridge", "test"], "."),

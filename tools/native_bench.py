@@ -18,6 +18,7 @@ from bench import ROOT, runner
 import device
 import app_bench
 import pulse_bench
+import suite
 
 DEVICE = ROOT / "tests/device"
 
@@ -77,7 +78,9 @@ if __name__ == "__main__":
             print(fn, report[fn], "median", statistics.median(report[fn]), flush=True)
         report.update(app_bench.measure(Path(tmp)))
         report['pulse'] = pulse_bench.measure(Path(tmp))
+        report['suite'] = suite.measure(Path(tmp))
     (ROOT / "build/native/bench.json").write_text(json.dumps(report, indent=2) + "\n")
-    failures = list(app_bench.regressions(report))
+    print(suite.table(report["suite"]))
+    failures = list(app_bench.regressions(report)) + list(suite.regressions(report["suite"]))
     if failures:
         sys.exit("Benchmark regressions: " + ", ".join(failures))

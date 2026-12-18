@@ -44,6 +44,9 @@ def codegen(bitcode, asm, env):
         subprocess.run([LLVM / "opt", "-passes=default<Oz>", pre, "-o", optimized], check=True)
         subprocess.run([ceopt, "post", optimized, post], check=True)
         flags = ["-z80-ieee-float=false"] if os.environ.get("FERRISCE_FAST_F32") == "1" else []
+        # Traps call compiler/rt/trap.s instead of rst 0 (a reboot), so
+        # ferrisce::entry! programs can show where they stopped.
+        flags += ["-z80-trap-call=ferrisce_trap"]
         flags += os.environ.get("FERRISCE_LLC_FLAGS", "").split()
         # One section per function and object, so --gc-sections drops what the
         # program never calls (LTO keeps every exported runtime helper).

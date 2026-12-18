@@ -10,8 +10,6 @@ extern "C" {
     fn free(p: *mut u8);
     static __heap_low: u8;
     static __heap_high: u8;
-    fn ferrisce_sp() -> usize;
-    fn ferrisce_stack_top() -> usize;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -24,8 +22,11 @@ pub struct Stats {
     pub failures: usize,
     /// Sample at the point of interest. Includes the sampling call itself.
     pub stack_used: usize,
-    /// Estimated headroom for the default CEdev layout on the tested TI-OS ROM.
-    /// The guard cannot be queried from an application. This is not a guarantee.
+    /// Bytes between the stack top and the hardware stack limit.
+    pub stack_capacity: usize,
+    /// Deepest use since `stack::paint`, if it was called.
+    pub stack_peak: Option<usize>,
+    /// Capacity minus the peak if painted, otherwise minus the current use.
     pub stack_budget_remaining: usize,
 }
 
@@ -39,18 +40,19 @@ fn bounds() -> (usize, usize) {
 
 pub fn stats() -> Stats {
     let (low, high) = bounds();
+    let stack_used = crate::stack::used();
+    let stack_capacity = crate::stack::capacity();
+    let stack_peak = crate::stack::high_water();
     unsafe {
-        let sp = ferrisce_sp();
-        let stack_used = ferrisce_stack_top().saturating_sub(sp);
-        // CEmu observed the TI-OS guard at D19881, with STACK_HIGH D1A87E.
-        let budget = 0xD1A87Eusize - 0xD19881 - 1;
         Stats {
             capacity: high - low,
             live: LIVE,
             peak: PEAK,
             failures: FAILURES,
             stack_used,
-            stack_budget_remaining: budget.saturating_sub(stack_used),
+            stack_capacity,
+            stack_peak,
+            stack_budget_remaining: stack_capacity.saturating_sub(stack_peak.unwrap_or(stack_used)),
         }
     }
 }

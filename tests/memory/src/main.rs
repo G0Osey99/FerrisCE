@@ -6,7 +6,7 @@ use ferrisce::{memory, check, testing::Test};
 use core::hint::black_box as bb;
 
 ferrisce::entry!(run);
-const TESTS: &[Test] = ferrisce::tests![collections, exhaustion, alignment, pressure, storage, journal, frames];
+const TESTS: &[Test] = ferrisce::tests![collections, exhaustion, alignment, pressure, storage, crash_safety, journal, frames, stack_depth];
 
 fn collections() -> Result<(), u32> {
     let start = memory::stats();
@@ -108,7 +108,7 @@ fn storage() -> Result<(), u32> {
 
 fn run() -> u8 {
     let s = memory::stats();
-    ferrisce::println!("heap {} stack {} budget left {}", s.capacity, s.stack_used, s.stack_budget_remaining);
+    ferrisce::println!("heap {} stack {} of {} limit {:x}", s.capacity, s.stack_used, s.stack_capacity, ferrisce::stack::limit());
     let result = ferrisce::testing::run(TESTS, &[]);
     let end = memory::stats();
     ferrisce::println!("live {} peak {} failures {}", end.live, end.peak, end.failures);
@@ -155,5 +155,68 @@ fn frames() -> Result<(), u32> {
     static FONT: [u8; 2048] = [0x55; 2048];
     g.font_text(&FONT,10,10,b"A");
     g.text(20,10,b"B");
+    Ok(())
+}
+
+fn crash_safety() -> Result<(), u32> {
+    use ferrisce::appvar::{self, Error};
+    extern "C" {
+        fn ti_Open(name: *const u8, mode: *const u8) -> u8;
+        fn ti_Write(src: *const u8, size: usize, count: usize, handle: u8) -> usize;
+        fn ti_Close(handle: u8) -> isize;
+        fn ti_Delete(name: *const u8) -> isize;
+    }
+    // Write a raw variable, as an interrupted replace would leave it.
+    fn raw(name: &[u8], data: &[u8]) -> bool {
+        unsafe {
+            let h = ti_Open(name.as_ptr(), b"w\0".as_ptr());
+            h != 0 && ti_Write(data.as_ptr(), 1, data.len(), h) == data.len() && ti_Close(h) != 0
+        }
+    }
+    let mut buf = [0u8; 8];
+    check!(appvar::replace("FCE9SAFE", b"old").is_ok());
+    // Died after writing the shadow, before deleting the old copy: the old
+    // contents stay current and the stale shadow is discarded.
+    check!(raw(b"fCE9SAFE\0", b"partial"));
+    check!(appvar::read("FCE9SAFE", &mut buf) == Ok(3) && &buf[..3] == b"old");
+    check!(appvar::len("fCE9SAFE") == Err(Error::Name));
+    check!(unsafe { ti_Open(b"fCE9SAFE\0".as_ptr(), b"r\0".as_ptr()) } == 0);
+    // Died after deleting the old copy, before the rename: the complete
+    // shadow becomes the variable on the next access.
+    check!(raw(b"fCE9SAFE\0", b"new"));
+    check!(unsafe { ti_Delete(b"FCE9SAFE\0".as_ptr()) } != 0);
+    check!(appvar::len("FCE9SAFE") == Ok(3));
+    check!(appvar::read("FCE9SAFE", &mut buf) == Ok(3) && &buf[..3] == b"new");
+    // Archive round trip. Replacing an archived variable leaves the new
+    // contents in RAM.
+    check!(appvar::is_archived("FCE9SAFE") == Ok(false));
+    check!(appvar::set_archived("FCE9SAFE", true).is_ok() && appvar::is_archived("FCE9SAFE") == Ok(true));
+    check!(appvar::read("FCE9SAFE", &mut buf) == Ok(3) && &buf[..3] == b"new");
+    check!(appvar::replace("FCE9SAFE", b"newer").is_ok() && appvar::is_archived("FCE9SAFE") == Ok(false));
+    check!(appvar::read("FCE9SAFE", &mut buf) == Ok(5) && &buf[..5] == b"newer");
+    check!(appvar::set_archived("FCE9SAFE", true).is_ok() && appvar::set_archived("FCE9SAFE", false).is_ok());
+    check!(appvar::delete("FCE9SAFE").is_ok() && appvar::len("FCE9SAFE") == Err(Error::Open));
+    check!(appvar::delete("FCE9SAFE").is_ok() && appvar::set_archived("FCE9SAFE", true) == Err(Error::Open));
+    Ok(())
+}
+
+#[inline(never)]
+fn deep(n: usize) -> u8 {
+    let mut frame = [0u8; 1200];
+    frame[n] = bb(n as u8);
+    bb(&mut frame)[1199 - n]
+}
+
+fn stack_depth() -> Result<(), u32> {
+    use ferrisce::stack;
+    let cap = stack::capacity();
+    check!(cap > 3000 && cap < 8192 && stack::limit() < stack::top());
+    let before = stack::high_water();
+    check!(before.is_some());
+    let _ = deep(bb(3));
+    let after = stack::high_water().unwrap_or(0);
+    check!(after >= stack::used() + 1200 && after >= before.unwrap_or(0));
+    let s = memory::stats();
+    check!(s.stack_peak == Some(after) && s.stack_budget_remaining == cap - after);
     Ok(())
 }

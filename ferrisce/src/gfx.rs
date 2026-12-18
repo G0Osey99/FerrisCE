@@ -38,6 +38,7 @@ impl Gfx {
     /// Enter 8 bpp mode with the default palette.
     pub fn begin() -> Gfx {
         unsafe { gfx_Begin() };
+        crate::rt::on_fatal(crate::rt::GFX, Some(gfx_End));
         Gfx { _private: () }
     }
     /// Load RGB565 colors starting at palette index offset.
@@ -113,6 +114,7 @@ impl Drop for Gfx {
             gfx_Wait();
             gfx_End();
         }
+        crate::rt::on_fatal(crate::rt::GFX, None);
     }
 }
 

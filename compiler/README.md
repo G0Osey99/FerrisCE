@@ -99,6 +99,7 @@ Each of these was found by the device or coverage tests:
 | Frame offsets beyond IX's ±127 | The address arithmetic clobbered the carry of a folded `adc a, (ix+d)`, setting the top byte of every element of a large u128 array | Keep flags the rewritten instruction itself reads; reuse a scratch register only if nothing later reads it |
 | LTO keeps every exported runtime helper | A new project was 24 KB | `llc -function-sections -data-sections`, so `--gc-sections` drops unused code (3 KB) |
 | Liveness flags after pseudo expansion | `llc -verify-machineinstrs` failed in most functions: reads of "undefined" A, AF, HL and DE in saves, `or a, a` and ALU results that later code reads from A | Exact post-RA liveness (`Z80InstrInfo::isRegNeededAt`) decides undef and kill flags; the generated code was already correct |
+| `llvm.trap` lowered to `rst 0` | Every failed bounds check, `unwrap` of `None` or overflow rebooted the calculator; patching the assembly afterwards pushed short `jr` branches out of range | `-z80-trap-call=ferrisce_trap` (passed by ferrisce-ld) emits a call that branch selection sizes correctly; [rt/trap.s](rt/trap.s) passes the address to the panic screen |
 | Empty register-only helper frame inside an outgoing call | Machine verifier rejected nested frame markers during argument legalization | Omit the redundant inner setup and teardown after confirming all stack adjustments are zero |
 
 ## Coverage and boundaries

@@ -15,9 +15,9 @@ boots. Tests require a zero exit status, the expected image checksum, matching
 
 | Application | Rust cycles | C cycles | Rust / C | Rust .8xp | C .8xp |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [ROUTE](examples/route/src/main.rs) | 4,085,755 | 4,142,147 | 0.99× | 1,979 B | 1,692 B |
-| [CONTRAST](examples/contrast/src/main.rs) | 7,241,399 | 7,211,604 | 1.004× | 1,937 B | 1,599 B |
-| [PULSE](examples/pulse/src/main.rs), nine board draws | 19,955,138 | 19,694,285 | 1.01× | 5,118 B | 4,178 B |
+| [ROUTE](examples/route/src/main.rs) | 4,087,318 | 4,142,147 | 0.99× | 2,808 B | 1,692 B |
+| [CONTRAST](examples/contrast/src/main.rs) | 7,241,399 | 7,211,604 | 1.004× | 1,946 B | 1,599 B |
+| [PULSE](examples/pulse/src/main.rs), nine board draws | 19,955,984 | 19,694,285 | 1.01× | 6,752 B | 4,178 B |
 
 The [C programs](tools/fixtures/images.c) use CEdev with the same packaging
 and inputs. ROUTE and CONTRAST timings run from entry to return of
@@ -26,7 +26,10 @@ calculation, checksum and release. Output buffer allocation, display, key
 wait and startup are outside the timed region. PULSE sums the nine
 `draw_board` calls of a level-one playthrough against
 [pulse.c](tools/fixtures/pulse.c). File sizes cover the complete
-uncompressed programs. The timed function sections alone occupy 636 versus
+uncompressed programs. The Rust sizes include the panic screen (about
+650 bytes) and a three-byte-longer call at each bounds or overflow check,
+which previously rebooted the calculator with a one-byte `rst 0`; before
+that change ROUTE was 1,979 B and PULSE 5,118 B. The timed function sections alone occupy 639 versus
 488 bytes for ROUTE and 424 versus 374 for CONTRAST. They exclude separately
 linked helpers.
 
@@ -55,14 +58,49 @@ the live data remained intact, and the allocator reused 8,192 bytes after
 the blocks were dropped. The test finished with zero live Rust bytes.
 Peak and live totals exclude the allocator's metadata and C allocations.
 
+## Benchmark suite
+
+[benchmarks/](benchmarks) holds one Rust crate and one C file per workload,
+written as the same algorithm with the same data: a pseudo-random generator
+shared through [common.rs](benchmarks/common.rs) and
+[common.h](benchmarks/common.h). Each program times `workload`, shows its
+checksum and exits nonzero if it differs from the value Rust computes on the
+host. The bench checks both screens match, then records three boots each.
+
+| Case | Workload |
+| --- | --- |
+| sort | Shellsort (Ciura gaps) of 1,024 pseudo-random u16, then verify and hash |
+| strings | Build 600 words of text, count words in an open-addressing table, parse numbers, uppercase and hash |
+| fixed | Q8.8 Mandelbrot (32 by 24, 16 iterations) and rotation of 64 points by 32 table-based angles |
+| physics | 24 f32 bodies over 12 steps: gravity, wall bounces and pairwise collisions with `sqrt` |
+| graphics | Bresenham lines, filled circles and triangles into a 160 by 120 byte buffer |
+
+| Benchmark | Rust cycles | C cycles | Rust / C | Rust workload | C workload | Rust .8xp | C .8xp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [sort](benchmarks/sort/src/main.rs) | 12,772,796 | 10,343,662 | 1.23× | 551 B | 479 B | 2,293 B | 1,260 B |
+| [strings](benchmarks/strings/src/main.rs) | 21,656,771 | 17,313,312 | 1.25× | 2,280 B | 2,223 B | 4,503 B | 3,356 B |
+| [fixed](benchmarks/fixed/src/main.rs) | 56,164,830 | 44,782,301 | 1.25× | 2,273 B | 1,166 B | 4,542 B | 2,527 B |
+| [physics](benchmarks/physics/src/main.rs) | 48,611,793 | 33,347,275 | 1.46× | 4,814 B | 3,731 B | 8,459 B | 4,641 B |
+| [graphics](benchmarks/graphics/src/main.rs) | 48,556,488 | 41,938,066 | 1.16× | 3,714 B | 3,687 B | 6,288 B | 4,689 B |
+
+Every case repeated identically over three boots. Rust trails C by more here
+than in the applications above. In physics most of the gap is Rust's IEEE
+f32 routines, which run at 1.1–2.0× the TI-OS routines CEdev C calls (see
+[IEEE f32 cost](#ieee-f32-cost)). The integer cases have not been profiled
+yet; they are the 1.0 optimization targets. Run one case quickly with
+`cd benchmarks/sort && cargo ce test`, or just the suite with
+`FERRISCE_CEMU=… python3 tools/suite.py`. Each case fails `cargo ce bench` if
+its ratio rises more than about 5% above the figure above (see `BUDGET` in
+[tools/suite.py](tools/suite.py)).
+
 ## Native routines
 
 The 0.7 microbenchmarks were repeated under 0.9.
 
 | Workload | Rust cycles | C cycles | Rust bytes | C bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Sum 32 bytes | 10,367 | 10,345 | 72 | 72 |
-| CRC-8, nine calls for 123456789 | 9,772 | 9,784 | 46 | 46 |
+| Sum 32 bytes | 10,345 | 10,378 | 72 | 72 |
+| CRC-8, nine calls for 123456789 | 9,762 | 9,784 | 46 | 46 |
 
 Three boots agreed for each timing. Counts cover entry through return
 including helper calls. The sizes are the routine's own linked text section.
@@ -72,11 +110,11 @@ bytes. The 0.7 optimizer reduced the private loop counter to one byte.
 
 ### Complete programs
 
-| Workload | Rust 0.6 | Rust 0.7 to 0.9 | CEdev C |
-| --- | ---: | ---: | ---: |
-| Two static lines | 533 B | 330 B | 336 B |
-| Starter project with integer formatting | 2,997 B | 2,992 B | 8,248 B |
-| CRC-8 with result display | 680 B | 463 B | 465 B |
+| Workload | Rust 0.6 | Rust 0.7 to 0.8 | Rust 0.9 | CEdev C |
+| --- | ---: | ---: | ---: | ---: |
+| Two static lines | 533 B | 330 B | 339 B | 336 B |
+| Starter project with integer formatting | 2,997 B | 2,992 B | 3,638 B | 8,248 B |
+| CRC-8 with result display | 680 B | 463 B | 471 B | 465 B |
 
 The [fixtures](tools/fixtures) and actual Cargo starter use size optimization
 and uncompressed CEdev packaging. Totals include the .8xp, any AppVars and
