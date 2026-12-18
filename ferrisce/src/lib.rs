@@ -24,3 +24,14 @@ pub mod testing;
 mod bridge;
 #[cfg(not(target_arch = "ez80"))]
 pub use bridge::*;
+
+#[cfg(all(target_arch = "ez80", feature = "heap"))]
+pub mod memory;
+
+#[cfg(target_arch = "ez80")]
+pub mod appvar;
+
+#[cfg(target_arch = "ez80")]
+pub mod time;
+#[cfg(target_arch = "ez80")]
+pub mod save;

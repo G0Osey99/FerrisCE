@@ -33,15 +33,22 @@ def codegen(bitcode, asm, env):
     FERRISCE_FAST_F32=1 keeps the TI-OS f32 routines: faster, but not IEEE
     (no NaN, infinity or subnormals, and -0.0 != 0.0).
     """
-    if os.environ.get("FERRISCE_CODEGEN") != "cedev" and (LLVM / "llc").exists():
+    if os.environ.get("FERRISCE_CODEGEN") != "cedev":
+        ceopt = SDK / ".tools/ce-opt"
+        if not ceopt.exists():
+            sys.exit("Missing FerrisCE optimizer. Run compiler/build-opt.sh in the SDK.")
+        pre = bitcode.with_suffix(".pre.bc")
+        post = bitcode.with_suffix(".post.bc")
+        subprocess.run([ceopt, "pre", bitcode, pre], check=True)
         optimized = bitcode.with_suffix(".opt.bc")
-        subprocess.run([LLVM / "opt", "-passes=default<Oz>", bitcode, "-o", optimized], check=True)
+        subprocess.run([LLVM / "opt", "-passes=default<Oz>", pre, "-o", optimized], check=True)
+        subprocess.run([ceopt, "post", optimized, post], check=True)
         flags = ["-z80-ieee-float=false"] if os.environ.get("FERRISCE_FAST_F32") == "1" else []
         flags += os.environ.get("FERRISCE_LLC_FLAGS", "").split()
         # One section per function and object, so --gc-sections drops what the
         # program never calls (LTO keeps every exported runtime helper).
         subprocess.run([LLVM / "llc", "-O2", "-z80-gas-style", "-function-sections", "-data-sections",
-                        *flags, optimized, "-o", asm], check=True)
+                        *flags, post, "-o", asm], check=True)
     else:
         subprocess.run(["ez80-clang", "-Oz", "-fno-addrsig", "-mllvm", "-z80-gas-style", "-S",
                         bitcode, "-o", asm], check=True, env=env)
@@ -118,6 +125,12 @@ def main(argv):
             (whole if label.startswith("libcompiler_builtins") else needed).append(f)
         subprocess.run(["ez80-link", *whole, "-o", tmp / "base.bc"], check=True, env=env)
         cmd = ["ez80-link", tmp / "base.bc"]
+        # alloc calls back into the application's global allocator. Resolve
+        # this cycle before --internalize can rename its exported shims.
+        if any(label.startswith("liballoc-") or label.startswith("liballoc.rlib-")
+               for label, _ in deps):
+            subprocess.run(["ez80-link", *needed, "-o", tmp / "deps.bc"], check=True, env=env)
+            needed = [tmp / "deps.bc"]
         if needed:
             cmd += ["--only-needed", "--internalize", *needed]
         subprocess.run(cmd + ["-o", tmp / "linked.bc"], check=True, env=env)

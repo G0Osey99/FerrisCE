@@ -70,10 +70,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("bitcode", nargs="?", default=CORE)
     ap.add_argument("--json")
+    ap.add_argument("--minimum", type=int, default=1)
     args = ap.parse_args()
     symbols = sp.check_output([BIN / "llvm-nm", "--defined-only", args.bitcode], text=True)
     # The eZ80 data layout (m:z) prefixes symbols with one underscore.
     names = [line.split()[-1][1:] for line in symbols.splitlines() if line.split()[-2] in "Tt"]
+    if len(names) < args.minimum:
+        raise SystemExit(f"Expected at least {args.minimum} core functions, got {len(names)}")
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(os.cpu_count()) as pool:
         results = dict(pool.map(lambda n: compile_one(args.bitcode, n, tmp), names))
     failed = {n: e for n, e in results.items() if e}

@@ -26,6 +26,9 @@ pub fn clear_home() {
 
 /// Print text at the cursor, wrapping at the screen edge. Bytes are TI font
 /// codes, which match ASCII for printable characters. Zero bytes are skipped.
+// The pre-LTO optimizer recognizes this SDK entry for single-chunk literals.
+#[export_name = "__ferrisce_print_str"]
+#[inline(never)]
 pub fn print(text: &str) {
     print_bytes(text.as_bytes())
 }

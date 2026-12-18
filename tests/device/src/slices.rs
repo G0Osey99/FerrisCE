@@ -3,7 +3,7 @@ use core::hint::black_box as bb;
 use ferrisce::check;
 use ferrisce::testing::{Test, Value};
 
-pub const TESTS: &[Test] = ferrisce::tests![sort_search, slice_moves, iter_adapters, bounds];
+pub const TESTS: &[Test] = ferrisce::tests![sort_search, slice_moves, iter_adapters, bounds, loop_edges];
 pub const VALUES: &[Value] = ferrisce::values![sort_digest, iter_digest];
 
 fn lcg(seed: &mut u32) -> u32 {
@@ -103,4 +103,31 @@ fn iter_digest() -> u64 {
         h = h.wrapping_mul(7919) ^ collatz.clone().count() as u64 ^ (collatz.max().unwrap_or(0) as u64) << 20;
     }
     h
+}
+
+
+// Exercise the pre-tested and bottom-tested shapes on both the host and CE.
+#[inline(never)]
+fn digest(bytes: &[u8], seed: u32) -> u32 {
+    bytes.iter().fold(seed, |acc, &x| acc.wrapping_add(x as u32))
+}
+
+fn loop_edges() -> Result<(), u32> {
+    let bytes = [bb(255u8); 257];
+    for n in [0usize, 1, 2, 254, 255, 256, 257] {
+        let seed = bb(u32::MAX - 256);
+        check!(digest(&bytes[..bb(n)], seed) == seed.wrapping_add(n as u32 * 255));
+    }
+    // An observed induction variable must never become a countdown.
+    let mut code = bb(0u16);
+    for i in 0..8 {
+        code = code * 2 + i as u16;
+    }
+    check!(code == 247);
+    let mut count = 0u16;
+    for _ in 0..255 { count = bb(count + 1); }
+    check!(count == 255);
+    for _ in 0..256 { count = bb(count + 1); }
+    check!(count == 511);
+    Ok(())
 }

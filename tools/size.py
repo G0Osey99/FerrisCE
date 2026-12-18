@@ -69,11 +69,44 @@ def parse(map_text):
     return items
 
 
+def memory_report(link, assembly):
+    """Report the linked heap region and explicit CEdev frame allocations."""
+    heap = re.findall(r"^\s*(0x[0-9a-fA-F]+)\s+___heap_(low|high)\s*=", link, re.M)
+    bounds = {kind: int(address, 16) for address, kind in heap}
+    if "low" in bounds and "high" in bounds:
+        print(f"  {bounds['high'] - bounds['low']:>7}  heap region after BSS (shared with C)")
+    if not assembly.is_file():
+        return
+    # Include only live functions. Linked Rust assembly also contains helpers
+    # that the final linker's section sweep removes.
+    live = set(re.findall(r"^\s*0x[0-9a-fA-F]+\s+(_\S+)\s*$", link, re.M))
+    frames = []
+    current = None
+    previous = ""
+    for line in assembly.read_text().splitlines():
+        code = line.partition(";")[0].strip()
+        if not code:
+            continue
+        if code.startswith("_") and code.endswith(":"):
+            current = code[:-1]
+        if current in live and re.fullmatch(r"call\s+__frameset", code):
+            adjust = re.fullmatch(r"ld\s+hl,\s*-(\d+)", previous)
+            if adjust:
+                frames.append((int(adjust[1]), current))
+        previous = code
+    if frames:
+        count, symbol = max(frames)
+        print(f"  {count:>7}  largest detected Rust frame ({demangle(symbol)}), excludes callees and pushes")
+        if count >= 3072:
+            print("warning: large frame near the tested TI-OS stack limit. Consider memory::try_array.")
+
+
 def main(argv):
     if not argv:
         sys.exit("usage: size.py PROGRAM.map [COUNT]")
     path, count = Path(argv[0]), int(argv[1]) if len(argv) > 1 else 25
-    items = parse(path.read_text())
+    link = path.read_text()
+    items = parse(link)
     named = [(out, "(CEdev runtime)" if sym in KINDS else demangle(sym), size) for out, sym, size in items]
     by_kind, by_crate = defaultdict(int), defaultdict(int)
     for out, name, size in named:
@@ -85,6 +118,7 @@ def main(argv):
     for kind, label in KINDS.items():
         if by_kind[kind]:
             print(f"  {by_kind[kind]:>7}  {label}")
+    memory_report(link, path.with_suffix(".s"))
     print("\nBy crate:")
     for crate, size in sorted(by_crate.items(), key=lambda kv: -kv[1]):
         print(f"  {size:>7}  {crate}")

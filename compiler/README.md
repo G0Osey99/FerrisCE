@@ -10,11 +10,11 @@ Three pieces turn Rust into calculator programs:
    the fork and host builds (build scripts) to stock rustc.
    `-Clinker-plugin-lto` makes every rlib hold LLVM bitcode, and
    [ferrisce-ld](ferrisce-ld) is the linker: it links the crate graph's
-   bitcode with `ez80-link`, optimizes it for size with `opt`, generates
+   bitcode with `ez80-link`, runs [ce-opt](ce-opt.cpp) around LLVM `opt -Oz`, generates
    assembly with `llc` and hands it to CEdev's make for the C runtime,
    `csrc/` C files, LibLoad stubs and packaging.
 
-[core.sh](core.sh) builds `libcore.rlib` and `libcompiler_builtins.rlib`
+[core.sh](core.sh) builds `libcore.rlib`, `liballoc.rlib` and `libcompiler_builtins.rlib`
 (from [builtins.rs](builtins.rs)) into `.tools/sysroot`. cargo-ce passes a
 sysroot fingerprint so Cargo rebuilds when core changes.
 
@@ -29,6 +29,41 @@ applies both patches, builds the Z80-only LLVM with `llc`, `opt`,
 llvm` and `compiler/core.sh`; after editing LLVM run `ninja -C
 .tools/llvm-ce/out llc opt`. `FERRISCE_CODEGEN=cedev` makes ferrisce-ld use
 CEdev's prebuilt `ez80-clang` instead (same LLVM, without the fixes below).
+
+## Upgrading and testing the optimizer
+
+A fresh bootstrap applies both current patches. Existing source trees are
+reused. For 0.8 checkouts, apply only the final
+`Z80PreLegalizerCombiner.cpp` diff in `compiler/llvm.patch` under
+`.tools/llvm-ce`. Rebuild with `ninja -C .tools/llvm-ce/out llc`, then run
+`source env.sh` and `cargo ce selftest`. No rustc rebuild is needed for 0.9.
+The optimized ADL backend lowers 24-bit multiplication by three to two
+additions, including for array strides of pointers and usize. This preserves
+wrapping arithmetic and leaves Rust bounds checks in place.
+
+On a 0.7 tree the 0.8 changes are the hunks in
+`library/alloc/src/raw_vec.rs` and `llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp`.
+The first sets the 24-bit capacity niche. The second preserves a preselected
+register class when an alignment hint has the same source bank. Without it,
+a pointer passed through PUSH24r can lose its required R24 constraint.
+Apply only the missing hunks to an existing patched tree. Run
+`ninja -C .tools/llvm-ce/out llc`, `compiler/core.sh`, `source env.sh` and
+`cargo ce selftest`. This Mac already has the updated tools.
+
+Ordinary dependencies contribute only referenced symbols. When alloc is
+present, the linker resolves the dependency graph before internalization
+because liballoc calls back into the global allocator's shims. The heap
+feature delegates to CEdev malloc and free. Explicit alignment above one
+byte uses a padded block with the original pointer stored before the payload.
+
+The pre-LTO pass replaces SDK prints of complete, constant, nonempty
+strings up to 32 bytes with a direct TI-OS call. Embedded zeroes, longer
+strings and dynamic data keep the normal chunking logic. The post-LTO
+pass counts down in a byte for private zero-based unit-step loops with
+an exclusive bound up to 255. It also shares the length test of guarded
+single-block 24-bit reductions with one escaping accumulator. Each pass
+verifies the resulting LLVM module. Generic Rust integer semantics and
+the target ABI are unchanged.
 
 ## eZ80 ABI
 
@@ -64,13 +99,12 @@ Each of these was found by the device or coverage tests:
 | Frame offsets beyond IX's ±127 | The address arithmetic clobbered the carry of a folded `adc a, (ix+d)`, setting the top byte of every element of a large u128 array | Keep flags the rewritten instruction itself reads; reuse a scratch register only if nothing later reads it |
 | LTO keeps every exported runtime helper | A new project was 24 KB | `llc -function-sections -data-sections`, so `--gc-sections` drops unused code (3 KB) |
 | Liveness flags after pseudo expansion | `llc -verify-machineinstrs` failed in most functions: reads of "undefined" A, AF, HL and DE in saves, `or a, a` and ALU results that later code reads from A | Exact post-RA liveness (`Z80InstrInfo::isRegNeededAt`) decides undef and kill flags; the generated code was already correct |
+| Empty register-only helper frame inside an outgoing call | Machine verifier rejected nested frame markers during argument legalization | Omit the redundant inner setup and teardown after confirming all stack adjustments are zero |
 
-## Known gaps
+## Coverage and boundaries
 
-`python3 compiler/coverage.py` compiles every non-generic function in
-`core.bc` separately; all 740 compile. `llc -verify-machineinstrs` passes on
-the DEVTEST, DEVFLOAT and DEVWIDE programs except for one report: a libcall
-the legalizer emits while a call's arguments are being pushed (`_iand` inside
-`fmt_u64`, for example) nests a second call frame. The inner frame is empty,
-so the code is right; the verifier only checks the nesting. There is no
-`alloc` and proc-macro crates cannot be built for eZ80.
+`cargo ce selftest` requires at least 740 non-generic core functions and
+zero compilation failures. It enables `llc -verify-machineinstrs` on the
+native apps. Tests cover instantiated generics and selected runtime cases.
+The per-function compilation check alone cannot establish runtime correctness.
+Proc-macro crates cannot be built for eZ80.

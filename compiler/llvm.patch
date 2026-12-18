@@ -33,6 +33,33 @@ diff -ru a/llvm/lib/Target/Z80/GISel/Z80CallLowering.cpp b/llvm/lib/Target/Z80/G
  
    // We must emit a tail call if we have musttail.
    if (Info.IsMustTailCall && !CanTailCallOpt) {
+@@ -778,7 +787,25 @@
+   CallSeqStart.addImm(Handler.getFrameSize())
+       .addImm(Handler.getPreFrameAdjustment())
+       .addImm(Handler.getSetupFrameAdjustment());
++
++  // Legalizing an outgoing argument can insert a register-only libcall
++  // inside its caller's setup. It needs no stack adjustment. Keep the call
++  // and its regmask, but do not create a nested pair of frame pseudos.
++  if (!Handler.getFrameTotalSize() && !Handler.getFrameSize() &&
++      !Handler.getPreFrameAdjustment() && !Handler.getSetupFrameAdjustment() &&
++      !Handler.getDestroyFrameAdjustment()) {
++    auto It = CallSeqStart->getIterator();
++    while (It != CallSeqStart->getParent()->instr_begin()) {
++      --It;
++      if (It->getOpcode() == TII.getCallFrameDestroyOpcode())
++        break;
++      if (It->getOpcode() == TII.getCallFrameSetupOpcode()) {
++        CallSeqStart->eraseFromParent();
++        return true;
++      }
++    }
++  }
+-
++
+   auto CallSeqEnd = MIRBuilder.buildInstr(TII.getCallFrameDestroyOpcode())
+                         .addImm(Handler.getFrameTotalSize())
+                         .addImm(Handler.getDestroyFrameAdjustment());
 diff -ru a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp
 --- a/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-04-18 09:16:43
 +++ b/llvm/lib/Target/Z80/GISel/Z80InstructionSelector.cpp	2026-12-18 02:26:58
@@ -864,3 +891,51 @@ diff -ru a/llvm/lib/Target/Z80/Z80MachineLateOptimization.cpp b/llvm/lib/Target/
            LLVM_DEBUG(dbgs() << "Replacing: "; MIB->dump();
                       dbgs() << "     With: ");
            MIB->setDesc(TII.get(NewOpc));
+diff -ru a/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp b/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
+--- a/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
++++ b/llvm/lib/CodeGen/GlobalISel/RegBankSelect.cpp
+@@ -649,3 +649,7 @@
+     LLVM_DEBUG(dbgs() << "... Hint always uses source's register bank.\n");
+-    MRI->setRegBank(MI.getOperand(0).getReg(), *RB);
++    // A target instruction (e.g. eZ80 PUSH24r) can already require a
++    // concrete register class. Setting the same bank erases that class.
++    Register Dst = MI.getOperand(0).getReg();
++    if (!MRI->getRegClassOrNull(Dst) || RBI->getRegBank(Dst, *MRI, *TRI) != RB)
++      MRI->setRegBank(Dst, *RB);
+     return true;
+diff -ru a/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp b/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp
+--- a/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp
++++ b/llvm/lib/Target/Z80/GISel/Z80PreLegalizerCombiner.cpp
+@@ -206,3 +206,31 @@
+                                    RuleConfig, ST, MDT, LI);
+-  return Impl.combineMachineInstrs();
++  bool Changed = Impl.combineMachineInstrs();
++  if (!EnableOpt || !ST.is24Bit())
++    return Changed;
++
++  // ADL arrays of pointers and usize use a three-byte stride. Lower x*3
++  // after the generic combines, before G_MUL becomes an __imulu call.
++  // Two additions preserve all 24 low bits, including wrapping products.
++  auto &MRI = MF.getRegInfo();
++  for (auto &Block : MF) {
++    for (auto &MI : make_early_inc_range(Block)) {
++      if (MI.getOpcode() != TargetOpcode::G_MUL)
++        continue;
++      Register Dst = MI.getOperand(0).getReg();
++      if (MRI.getType(Dst) != LLT::scalar(24))
++        continue;
++      Register X = MI.getOperand(1).getReg();
++      if (!mi_match(MI.getOperand(2).getReg(), MRI, m_SpecificICst(3))) {
++        if (!mi_match(X, MRI, m_SpecificICst(3)))
++          continue;
++        X = MI.getOperand(2).getReg();
++      }
++      MachineIRBuilder B(MI);
++      auto Twice = B.buildAdd(LLT::scalar(24), X, X);
++      B.buildAdd(Dst, Twice, X);
++      MI.eraseFromParent();
++      Changed = true;
++    }
++  }
++  return Changed;
+ }

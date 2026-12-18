@@ -5,7 +5,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const HELP: &str = "FerrisCE 0.6
+const HELP: &str = "FerrisCE 0.9
   cargo ce new NAME        Create a native project (1-8 ASCII letters/digits)
   cargo ce build           Compile with the eZ80 Rust compiler through Cargo
   cargo ce run             Build, run in CEmu, save build/screen.png
@@ -91,14 +91,18 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(target_arch, values("ez80
 /// A fingerprint of the compiler, sysroot, code generator, assembly runtime
 /// and code generation settings. Cargo tracks none of these, so a change
 /// must change RUSTFLAGS to force a rebuild and relink.
-fn toolchain_stamp() -> u64 {
+fn toolchain_stamp() -> Res<u64> {
     let mut files: Vec<PathBuf> = [
         ".tools/rustc-ce/target/debug/rustc-main",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcore.rlib",
+        ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/liballoc.rlib",
         ".tools/sysroot/lib/rustlib/ez80-none-elf/lib/libcompiler_builtins.rlib",
         ".tools/llvm-ce/out/bin/llc",
         ".tools/llvm-ce/out/bin/opt",
         "compiler/ferrisce-ld",
+        "compiler/rustc-dispatch",
+        ".tools/ce-opt",
+        ".tools/CEdev/meta/makefile.mk",
     ]
     .iter()
     .map(|p| sdk().join(p))
@@ -118,19 +122,40 @@ fn toolchain_stamp() -> u64 {
             h = h.wrapping_mul(1_000_003) ^ b as u64;
         }
     }
-    h
+    // Hash the names and contents of the inputs Cargo cannot see. Sorting
+    // also makes additions, removals and renames deterministic.
+    use std::hash::{Hash, Hasher};
+    let mut inputs = vec![sdk().join("ce.mk"), PathBuf::from("CE.name")];
+    if Path::new("csrc").try_exists()? {
+        for entry in fs::read_dir("csrc")? {
+            let path = entry?.path();
+            if matches!(path.extension().and_then(|s| s.to_str()), Some("c" | "h" | "s" | "asm")) {
+                inputs.push(path);
+            }
+        }
+    }
+    inputs.sort();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut hash);
+    for path in inputs {
+        path.hash(&mut hash);
+        fs::read(path)?.hash(&mut hash);
+    }
+    Ok(hash.finish())
 }
 
 /// Build the current package for eZ80 and return its ce/ output folder.
 fn native_build() -> Res<PathBuf> {
+    let name = ce_name()?;
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let flags = format!(
         "-Clinker-plugin-lto --cfg=ferrisce_sysroot=\"{}\" --check-cfg=cfg(ferrisce_sysroot,values(any()))",
-        toolchain_stamp()
+        toolchain_stamp()?
     );
     let output = Command::new(cargo)
         .args(["build", "--release", "--target", "ez80-none-elf"])
         .arg("--message-format=json-render-diagnostics")
+        .env("FERRISCE_NAME", &name)
         .env("RUSTC", sdk().join("compiler/rustc-dispatch"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_LINKER", sdk().join("compiler/ferrisce-ld"))
         .env("CARGO_TARGET_EZ80_NONE_ELF_RUSTFLAGS", flags)
@@ -153,13 +178,21 @@ fn native_build() -> Res<PathBuf> {
         .last()
         .ok_or("Cargo built no executable. FerrisCE programs are binaries using ferrisce::entry!")?;
     let dir = Path::new(exe).parent().unwrap().join("ce");
-    let name = ce_name()?;
-    let bytes: u64 = fs::read_dir(&dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.8xp")))
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .sum();
+    let program = dir.join(format!("{name}.8xp"));
+    let mut bytes = fs::metadata(&program)
+        .map_err(|e| format!("missing program {} ({e}), rebuild with cargo clean", program.display()))?
+        .len();
+    if bytes == 0 {
+        return Err("empty calculator program".into());
+    }
+    for entry in fs::read_dir(&dir)? {
+        let file = entry?;
+        let part = file.file_name();
+        let part = part.to_string_lossy();
+        if part.starts_with(&format!("{name}.8xp.")) && part.ends_with(".8xv") {
+            bytes += file.metadata()?.len();
+        }
+    }
     println!("Built {} ({bytes} bytes)", dir.join(format!("{name}.8xp")).display());
     if bytes > RAM_BUDGET {
         eprintln!(

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Cargo resolves external subcommands in ~/.cargo/bin before PATH.
+# Pin just "ce" to this checkout while keeping the user's normal Cargo home.
+set -eu
+sdk="$(cd "$(dirname "$0")/../.." && pwd)"
+export CARGO="$sdk/.tools/rust/bin/cargo"
+if [[ ${1:-} == ce ]]; then
+    exec "$sdk/target/debug/cargo-ce" "$@"
+fi
+exec "$CARGO" "$@"

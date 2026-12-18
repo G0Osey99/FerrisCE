@@ -1,4 +1,96 @@
-# FerrisCE 0.6 benchmarks
+# FerrisCE 0.9 benchmarks
+
+Run `source env.sh` and `cargo ce bench` from the SDK root. The benchmark
+builds an instrumented runner from the TI84-Custom headless CEmu checkout.
+It needs the built libcemucore.a, a C compiler, pkg-config, libusb, zlib,
+Pillow and the personal TI-OS ROM. Results go to `build/native/bench.json`
+with logs and captures in the same directory.
+
+## Heap-backed applications
+
+Both implementations ran in instrumented CEmu on disposable copies of the
+same TI-OS 5.8.0.0022 dump. Each measurement repeated identically over three
+boots. Tests require a zero exit status, the expected image checksum, matching
+288 by 192 output pixels, launcher return and an unchanged source ROM.
+
+| Application | Rust cycles | C cycles | Rust / C | Rust .8xp | C .8xp |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [ROUTE](examples/route/src/main.rs) | 4,085,755 | 4,142,147 | 0.99× | 1,979 B | 1,692 B |
+| [CONTRAST](examples/contrast/src/main.rs) | 7,241,399 | 7,211,604 | 1.004× | 1,937 B | 1,599 B |
+| [PULSE](examples/pulse/src/main.rs), nine board draws | 19,955,138 | 19,694,285 | 1.01× | 5,118 B | 4,178 B |
+
+The [C programs](tools/fixtures/images.c) use CEdev with the same packaging
+and inputs. ROUTE and CONTRAST timings run from entry to return of
+`workload`, including working storage allocation, initialization,
+calculation, checksum and release. Output buffer allocation, display, key
+wait and startup are outside the timed region. PULSE sums the nine
+`draw_board` calls of a level-one playthrough against
+[pulse.c](tools/fixtures/pulse.c). File sizes cover the complete
+uncompressed programs. The timed function sections alone occupy 636 versus
+488 bytes for ROUTE and 424 versus 374 for CONTRAST. They exclude separately
+linked helpers.
+
+- ROUTE builds a 48 by 32 maze and computes a breadth-first distance field
+  with a 1,536-entry queue of three-byte indices. The target cell contains
+  225 when the starting cell is labeled 1. The rolling checksum is 64,416.
+- CONTRAST builds a low-contrast 96 by 64 grayscale image and remaps it with
+  a 256-bin cumulative histogram. Its rolling checksum is 17,248.
+
+Both programs use `memory::try_zeroed_array` for fixed-size heap buffers.
+ROUTE marks a cell before enqueueing it and reads its four neighbors through
+one checked slice window. The 0.9 backend lowers 24-bit multiplication by
+three to two additions instead of an `__imulu` call, which is the stride of
+`usize` and pointer arrays. A broader multiplication rewrite made CONTRAST
+slower and larger and was dropped. The C fixtures use the same algorithms,
+so the 0.8 results (ROUTE 9,613,821 versus 7,577,289 cycles, CONTRAST
+9,600,869 versus 8,805,648) measured different code on both sides and are
+not directly comparable. These measurements do not predict other
+applications' costs.
+
+### Heap pressure
+
+MEMTEST reports 60,674 bytes between the linker heap symbols. It held
+fourteen 4,096-byte blocks simultaneously. The next request failed,
+the live data remained intact, and the allocator reused 8,192 bytes after
+the blocks were dropped. The test finished with zero live Rust bytes.
+Peak and live totals exclude the allocator's metadata and C allocations.
+
+## Native routines
+
+The 0.7 microbenchmarks were repeated under 0.9.
+
+| Workload | Rust cycles | C cycles | Rust bytes | C bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Sum 32 bytes | 10,367 | 10,345 | 72 | 72 |
+| CRC-8, nine calls for 123456789 | 9,772 | 9,784 | 46 | 46 |
+
+Three boots agreed for each timing. Counts cover entry through return
+including helper calls. The sizes are the routine's own linked text section.
+These differences are small enough to vary with code placement. The same
+0.6 Rust CRC source using an inferred counter took 27,928 cycles and 65
+bytes. The 0.7 optimizer reduced the private loop counter to one byte.
+
+### Complete programs
+
+| Workload | Rust 0.6 | Rust 0.7 to 0.9 | CEdev C |
+| --- | ---: | ---: | ---: |
+| Two static lines | 533 B | 330 B | 336 B |
+| Starter project with integer formatting | 2,997 B | 2,992 B | 8,248 B |
+| CRC-8 with result display | 680 B | 463 B | 465 B |
+
+The [fixtures](tools/fixtures) and actual Cargo starter use size optimization
+and uncompressed CEdev packaging. Totals include the .8xp, any AppVars and
+the exit hook for CEmu. The harness compares the rendered text rows, exit
+status and launcher return on temporary copies of the personal ROM.
+The formatter comparison uses Rust `write!` with `usize::BITS` and C
+`sprintf` with `24UL`. It measures those library choices. The static
+variant shows the cost when both use literal text.
+
+Regression limits are 1.01 times C cycles for the sum, 1.05 times for CRC,
+routine sizes no larger than C, and 400 bytes for the Rust static greeting.
+The old checked accessor still took 28,175 cycles in the 0.7 run.
+
+## Earlier measurements
 
 ## Native slice benchmark (0.5)
 
@@ -63,7 +155,7 @@ bytes.
 
 ## FerrisCE 0.3 measurements
 
-Run `source ./env.sh` then `cargo ce bench` in this checkout. The command
+Run `source ./env.sh` then `cargo ce bridge bench` in this checkout. The command
 requires the TI-OS dump, the local TI84-Custom headless source and its built
 libcemucore.a, a C compiler, pkg-config, libusb and zlib. It compiles an
 instrumented runner in a temporary directory without changing the emulator

@@ -107,6 +107,8 @@ def check(r, values_file=None, quiet=False):
                 print(f"  {len(values)} differential values compared with the host")
     elif r["code"]:
         problems.append(f"emulator exited with {r['code']}")
+    if "writing to the stack limit" in log:
+        problems.append("TI-OS stack guard hit. Move large locals to the heap or static storage.")
     if "FERRISCE-PANIC" in log:
         problems.append("program panicked")
     if not r["exit_symbol"]:

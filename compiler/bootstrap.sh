@@ -28,5 +28,6 @@ cmake -S llvm-ce/llvm -B llvm-ce/out -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_BINDINGS=OFF
 ninja -C llvm-ce/out -j "${JOBS:-12}" LLVM llvm-config llc opt llvm-extract llvm-nm
 cd "$root"
+compiler/build-opt.sh
 compiler/build-rustc.sh build --features llvm
 compiler/core.sh

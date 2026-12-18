@@ -22,6 +22,25 @@ with tempfile.TemporaryDirectory(prefix="FerrisCE test ") as tmp:
     source = app / "src/main.rs"
     ce("new", "CeTest", failure="exist")
     ce("test", cwd=app, expect="PASS CETEST: zero exit status, launcher restored")
+    # Cargo does not normally watch CE.name or the linker-only C inputs.
+    original = source.read_text()
+    csrc = app / "csrc"
+    csrc.mkdir()
+    header = csrc / "status.h"
+    header.write_text("#define STATUS 7\n")
+    c = csrc / "status.c"
+    c.write_text('#include "status.h"\nunsigned char status(void) { return STATUS; }\n')
+    source.write_text(original.replace("    0\n}", '    extern "C" { fn status() -> u8; }\n    unsafe { status() }\n}'))
+    ce("test", cwd=app, failure="saw ['07']")
+    header.write_text("#define STATUS 3\n")
+    ce("test", cwd=app, failure="saw ['03']")
+    c.write_text("unsigned char status(void) { return 0; }\n")
+    ce("test", cwd=app, expect="PASS CETEST")
+    (app / "CE.name").write_text("RENAMED\n")
+    ce("test", cwd=app, expect="PASS RENAMED")
+    c.unlink()
+    ce("build", cwd=app, failure="native build failed")
+    source.write_text(original)
     # A nonzero status fails the test.
     source.write_text(source.read_text().replace("    0\n}", "    7\n}"))
     ce("test", cwd=app, failure="saw ['07']")
